@@ -6793,7 +6793,30 @@
     }
     const target = event.target.closest('[data-action]');
     if (!target) return;
-    if (target.closest('.nav-bar')) setNavCompact(false);
+    if (target.closest('.nav-bar') && navCompact) {
+      // 收缩状态下先展开导航条，展开完成后再执行按钮动作，让背景滑动更丝滑。
+      const btn = target.closest('[data-action]');
+      const bar = navHost?.querySelector('.nav-bar');
+      let done = false;
+      const run = () => {
+        if (done) return;
+        done = true;
+        if (bar) bar.removeEventListener('transitionend', onEnd);
+        // 延一帧，确保展开后的布局已稳定，再触发按钮切换动画。
+        requestAnimationFrame(() => {
+          if (btn && btn.isConnected) btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        });
+      };
+      const onEnd = (e) => {
+        if (e.target !== bar) return;
+        if (!['width', 'max-width', 'padding-left', 'padding-right', 'gap'].includes(e.propertyName)) return;
+        run();
+      };
+      if (bar) bar.addEventListener('transitionend', onEnd);
+      setTimeout(run, 340);
+      setNavCompact(false);
+      return;
+    }
     switch (target.dataset.action) {
       case 'backup-export':
         if (backupExportInProgress) break;
