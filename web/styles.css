@@ -302,7 +302,7 @@ code {
 }
 
 .nav-btn {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -318,7 +318,8 @@ code {
   font-weight: 600;
   letter-spacing: 0.02em;
   text-align: center;
-  transition: background 0.18s ease, color 0.18s ease, padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
+  overflow: hidden;
+  transition: background 0.18s ease, color 0.18s ease, padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), flex-basis 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
 }
 
 .nav-btn:hover {
@@ -385,14 +386,15 @@ code {
 }
 
 .nav-label {
-  max-width: 100%;
+  max-width: 6em;
   line-height: 1.15;
   display: block;
   overflow: hidden;
   max-height: 16px;
+  white-space: nowrap;
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 0.24s ease, max-height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), margin 0.28s ease;
+  transition: opacity 0.22s ease, max-height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), max-width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), margin 0.28s ease;
 }
 
 .app-nav.is-compact .nav-bar {
@@ -404,12 +406,13 @@ code {
 .app-nav.is-compact .nav-btn {
   gap: 0;
   padding: 8px 2px;
-  min-width: 44px;
+  min-width: 0;
 }
 
 .app-nav.is-compact .nav-label {
   opacity: 0;
   max-height: 0;
+  max-width: 0;
   transform: translateY(4px);
   margin-top: 0;
 }
@@ -448,10 +451,11 @@ code {
   border-radius: 999px;
   background: var(--paper-deep);
   transition:
-    transform 0.34s cubic-bezier(0.22, 0.61, 0.36, 1),
-    width 0.34s cubic-bezier(0.22, 0.61, 0.36, 1),
-    height 0.34s cubic-bezier(0.22, 0.61, 0.36, 1);
-  will-change: transform;
+    transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
+    width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
+    height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
+    opacity 0.18s ease;
+  will-change: transform, width;
 }
 
 .nav-indicator.is-hidden {

@@ -4112,7 +4112,7 @@
     if (!navHost || navHost.hidden) return;
     navHost.classList.toggle('is-compact', compact);
     // 导航高度变化会影响页面留白/滚动位置，短暂忽略由此产生的滚动事件。
-    navIgnoreScrollUntil = Date.now() + 350;
+    navIgnoreScrollUntil = Date.now() + 360;
     const screen = activeScreen();
     if (screen) navScrollY = screen.scrollTop || 0;
     const sync = () => {
@@ -4122,9 +4122,22 @@
       const s = activeScreen();
       if (s) navScrollY = s.scrollTop || 0;
     };
-    // 过渡期间多次对齐，避免指示器与按钮动画脱节。
-    requestAnimationFrame(sync);
-    setTimeout(sync, 320);
+    // 过渡期间持续对齐，避免选中背景/按钮与外框动画脱节。
+    const start = performance.now();
+    const tick = () => {
+      sync();
+      if (performance.now() - start < 320) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    const bar = navHost.querySelector('.nav-bar');
+    if (bar) {
+      const onEnd = (event) => {
+        if (event.target !== bar || (event.propertyName !== 'width' && event.propertyName !== 'padding')) return;
+        bar.removeEventListener('transitionend', onEnd);
+        sync();
+      };
+      bar.addEventListener('transitionend', onEnd);
+    }
   }
 
   function bindNavScrollBehavior() {
