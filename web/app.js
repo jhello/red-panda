@@ -7471,8 +7471,8 @@
       return true;
     }
     if (route.name === 'settings') {
-      if (route.section) replaceHash('#/settings');
-      else replaceHash('#/me');
+      if (!route.section || ['origin', 'documents', 'language'].includes(route.section)) replaceHash('#/me');
+      else replaceHash('#/settings');
       render();
       return true;
     }
