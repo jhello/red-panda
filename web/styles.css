@@ -403,9 +403,9 @@ code {
 }
 
 .app-nav.is-compact .nav-bar {
-  width: min(100%, 292px);
-  gap: 2px;
-  padding: 5px 6px;
+  width: min(100%, 276px);
+  gap: 0;
+  padding: 4px 4px;
 }
 
 .app-nav.is-compact .nav-btn {
@@ -1740,8 +1740,8 @@ img.seal {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  padding: 6px 8px;
+  gap: 2px;
+  padding: 4px 4px;
   background: var(--glass-bar-strong);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
@@ -1799,13 +1799,13 @@ img.seal {
   }
   .nav-bar {
     width: min(100%, 460px);
-    padding: 6px 10px;
-    gap: 6px;
+    padding: 4px 6px;
+    gap: 2px;
   }
   .app-nav.is-compact .nav-bar {
-    width: min(100%, 320px);
-    padding: 5px 8px;
-    gap: 2px;
+    width: min(100%, 308px);
+    padding: 4px 4px;
+    gap: 0;
   }
   .nav-btn {
     padding: 4px 2px;
