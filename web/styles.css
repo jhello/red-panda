@@ -24,10 +24,8 @@
   --safe-right: 0px;
   --safe-bottom-native: 0px;
   --safe-bottom: 0px;
-  /* 底部导航栏高度（JS 实测），离线提示条就贴在它上边 */
-  --nav-h: 84px;
-  /* 离线提示条的高度，页面和浮层据此让位 */
-  --offline-h: 0px;
+  /* 底部悬浮导航栏高度（JS 实测） */
+  --nav-h: 96px;
 
   /* 半透明玻璃层与输入控件，深色模式会覆盖这些值 */
   --glass-bar: rgba(246, 246, 244, 0.9);
@@ -753,74 +751,6 @@ img.seal {
   font-size: 13px;
 }
 
-/* 离线提示条：紧贴底部导航栏上边，缩成一行，不遮挡页面内容 */
-.app-status {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: var(--nav-h, 84px);
-  z-index: 45;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 5px max(14px, var(--safe-left)) 5px max(14px, var(--safe-right));
-  background: var(--offline-bg);
-  color: var(--offline-ink);
-  font-size: 12px;
-  line-height: 1.3;
-  text-align: center;
-  border-top: 0;
-  box-shadow: 0 -2px 12px rgba(194, 65, 12, 0.12);
-}
-
-.app-status[hidden] {
-  display: none;
-}
-
-.app-status-icon,
-.app-status-action-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 15px;
-  height: 15px;
-}
-
-.app-status-icon svg,
-.app-status-action-icon svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.app-status-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app-status button {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 3px 11px 3px 9px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--offline-btn-bg);
-  color: var(--offline-btn-ink);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.14s ease, opacity 0.18s ease;
-}
-
-.app-status button:active {
-  transform: scale(0.94);
-}
 
 /* 草稿浮在页面之上，不再有薄纱遮挡；卡片自身用磨砂半透明 */
 /* 浮层宿主：草稿列表浮在任意页面之上（在底部导航栏之下） */
@@ -835,14 +765,14 @@ img.seal {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--nav-h, 84px) + var(--offline-h, 0px));
+  bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 24px);
   z-index: 35;
   display: flex;
   flex-direction: column;
   width: 100%;
   max-width: 620px;
   margin: 0 auto;
-  max-height: calc(100dvh - var(--nav-h, 84px) - var(--offline-h, 0px));
+  max-height: calc(100dvh - var(--nav-h, 96px) - var(--safe-bottom) - 32px);
   padding: 0 max(18px, var(--safe-left)) 0 max(18px, var(--safe-right));
   overflow-y: auto;
   pointer-events: auto;
@@ -1217,15 +1147,9 @@ img.seal {
   align-items: center;
   justify-content: center;
   gap: 22px;
-  /* 离线提示条贴在底部时，为它让位，避免和底部的语言切换胶囊叠在一起。 */
-  padding: 30px 24px calc(28px + env(safe-area-inset-bottom) + var(--offline-h, 0px));
+  padding: 30px 24px calc(28px + env(safe-area-inset-bottom));
   /* 背景保持透明，与页面统一的纯色底色一致 */
   background: transparent;
-}
-
-/* 离线提示条占掉底部空间时，整体内容略微上移，让语言胶囊和提示条拉开距离。 */
-html.is-offline .auth-screen {
-  padding-top: 20px;
 }
 
 .auth-login-screen{justify-content:space-between;gap:14px}
@@ -1732,14 +1656,17 @@ html.is-offline .auth-screen {
   font-size: 12px;
 }
 
-/* 常驻底部导航：独立于页面内容之外，fixed 相对视口，永远悬浮在最底部 */
+/* 常驻底部导航：长圆形悬浮在页面下方 */
 .app-nav {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: calc(12px + var(--safe-bottom));
   z-index: 40;
   pointer-events: none;
+  display: flex;
+  justify-content: center;
+  padding: 0 max(16px, var(--safe-left)) 0 max(16px, var(--safe-right));
 }
 
 .app-nav[hidden] {
@@ -1749,28 +1676,29 @@ html.is-offline .auth-screen {
 .nav-bar {
   pointer-events: auto;
   position: relative;
-  max-width: 620px;
+  width: min(100%, 420px);
   margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 4px max(14px, var(--safe-left), var(--safe-right)) max(4px, var(--safe-bottom)) max(14px, var(--safe-left), var(--safe-right));
+  gap: 8px;
+  padding: 8px 14px;
   background: var(--glass-bar-strong);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  border-top: 0;
-  box-shadow: none;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--glass-line);
+  border-radius: 999px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 /* 带悬浮导航栏的页面底部留出空间 */
 .page.has-nav {
-  padding-bottom: calc(var(--nav-h, 84px) + var(--offline-h, 0px));
+  padding-bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 24px);
 }
 
 /* toast 抬到导航栏之上 */
 .toast {
-  bottom: calc(var(--nav-h, 84px) + 12px);
+  bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 24px);
 }
 
 /* ========== Landscape & small-height tweaks (mobile) ========== */
@@ -1805,13 +1733,16 @@ html.is-offline .auth-screen {
   .main-nav {
     padding-top: 2px;
   }
+  .app-nav {
+    bottom: calc(8px + var(--safe-bottom));
+  }
   .nav-bar {
-    max-width: 100%;
-    padding: 4px max(10px, var(--safe-left), var(--safe-right)) max(4px, var(--safe-bottom)) max(10px, var(--safe-left), var(--safe-right));
+    width: min(100%, 460px);
+    padding: 6px 10px;
     gap: 6px;
   }
   .nav-btn {
-    padding: 6px 2px;
+    padding: 4px 2px;
     font-size: 11px;
   }
   .nav-btn.nav-create {
@@ -1820,20 +1751,11 @@ html.is-offline .auth-screen {
     font-size: 22px;
   }
   .toast {
-    bottom: calc(var(--nav-h, 64px) + 8px + env(safe-area-inset-bottom));
-  }
-  .app-status {
-    bottom: var(--nav-h, 64px);
-    font-size: 10px;
-    padding: 2px max(8px, var(--safe-left)) 2px max(8px, var(--safe-right));
-    gap: 6px;
-  }
-  .app-status-text {
-    max-width: 70vw;
+    bottom: calc(var(--nav-h, 72px) + var(--safe-bottom) + 16px);
   }
   .draft-layer {
-    max-height: calc(100dvh - var(--nav-h, 64px) - var(--offline-h, 0px));
-    bottom: calc(var(--nav-h, 64px) + var(--offline-h, 0px));
+    max-height: calc(100dvh - var(--nav-h, 72px) - var(--safe-bottom) - 20px);
+    bottom: calc(var(--nav-h, 72px) + var(--safe-bottom) + 16px);
     padding: 0 max(12px, var(--safe-left)) 0 max(12px, var(--safe-right));
   }
   .lang-switch {

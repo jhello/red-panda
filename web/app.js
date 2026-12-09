@@ -25,7 +25,6 @@
   const app = document.getElementById('app');
   const overlayHost = document.getElementById('app-overlay');
   const navHost = document.getElementById('app-nav');
-  const statusHost = document.getElementById('app-status');
   const toastEl = document.getElementById('toast');
 
   const state = {
@@ -1318,29 +1317,13 @@
   }
 
   // ---- connection state ----------------------------------------------------
-  //
-  // The app is offline-first: every personal feature reads and writes the
-  // device's IndexedDB, so the UI must never wait for the network. The server
-  // only adds online features (AI, email, place search), and those come back
-  // automatically once the connection is restored.
-  //
-  // The state machine itself lives in connection.js so it can be tested.
-
+  // 连接状态只用于在线能力（AI/同步/地图等）；本地数据始终可用。
   const connection = RedPandaConnection.createConnectionManager({
     getServer: () => state.server,
-    onStatus: (alive, previous) => {
-      state.online = alive;
-      renderConnectionBanner();
-      // Only announce a real offline -> online recovery, not the first probe.
-      if (alive && previous === false) toast(t('offline.online'), 'info');
-    },
-    onReconnect: async () => {
-      await syncSession();
-      render();
-    },
+    onStatus: (alive) => { state.online = alive; },
+    onReconnect: async () => { await syncSession(); render(); },
   });
 
-  /** Record the connection state and refresh the offline banner. */
   function setOnline(online) {
     const previous = state.online;
     connection.setStatus(online);
@@ -1348,48 +1331,16 @@
     return previous !== state.online;
   }
 
-  /** Manual "retry" from the offline banner. */
-  async function retryServer() {
-    if (!state.server) return;
-    if (statusHost) {
-      statusHost.innerHTML = `${offlineIcon()}<span class="app-status-text">${esc(t('offline.retrying'))}</span>`;
-    }
-    const alive = await connection.retry();
-    if (alive) {
-      render();
-      return;
-    }
-    toast(t('offline.error'), 'error');
-    renderConnectionBanner();
-  }
+  function scheduleReconnect() { connection.schedule(); }
 
-  /** Poll the server until it answers again, then bring online features back. */
-  function scheduleReconnect() {
-    connection.schedule();
-  }
-
-  /**
-   * Guard for online-only actions. Returns false (and tells the user) when the
-   * server cannot be reached, so buttons never spin for the whole timeout.
-   */
+  /** 在线功能前置检查：连不上就直接提示，不让按钮空转。 */
   async function ensureServer({ timeout = 3000 } = {}) {
-    if (!state.server) {
-      toast(t('api.noServer'), 'error');
-      return false;
-    }
+    if (!state.server) { toast(t('api.noServer'), 'error'); return false; }
     if (state.online === true) return true;
-    if (state.online === false) {
-      toast(t('offline.error'), 'error');
-      scheduleReconnect();
-      return false;
-    }
+    if (state.online === false) { toast(t('offline.error'), 'error'); scheduleReconnect(); return false; }
     const alive = await connection.ensure(timeout);
     state.online = connection.online;
-    if (!alive) {
-      toast(t('offline.error'), 'error');
-      scheduleReconnect();
-      return false;
-    }
+    if (!alive) { toast(t('offline.error'), 'error'); scheduleReconnect(); return false; }
     return true;
   }
 
@@ -1664,8 +1615,6 @@
     renderNavBar();
     // 草稿浮层浮在页面之上，每次重绘都要跟着刷新（语言切换、页面切换等）。
     renderDraftOverlay();
-    // 离线提示条独立于页面内容，重新渲染时保持显示状态。
-    renderConnectionBanner();
     applyScreenFade();
   }
 
@@ -2573,17 +2522,14 @@
     else navigate(hash);
   }
 
-  /** 草稿列表紧贴加号上方（留一点间隙），内容向上生长。 */
+  /** 草稿列表紧贴悬浮导航上方（留一点间隙），内容向上生长。 */
   function positionDraftLayer() {
     const layer = document.getElementById('draft-layer');
     const nav = document.querySelector('.nav-bar');
     if (!layer || !nav) return;
     const navRect = nav.getBoundingClientRect();
-    // 离线提示条贴在导航栏上边，草稿浮层要再往上让一让。
-    const banner = document.getElementById('app-status');
-    const bannerHeight = banner && !banner.hidden ? banner.getBoundingClientRect().height : 0;
     // 贴着导航栏上边再让出一点，最后一条标题不要挨着「行程 / 回忆」。
-    const bottom = Math.round(window.innerHeight - navRect.top + bannerHeight) + 12;
+    const bottom = Math.round(window.innerHeight - navRect.top) + 12;
     layer.style.top = 'auto';
     layer.style.bottom = `${bottom}px`;
     // 允许列表使用到状态栏以下的可用范围，避免浮层顶部钻到状态栏里。
@@ -4142,64 +4088,11 @@
     updateNavHeight();
   }
 
-  /** 实测底部导航栏高度，离线提示条要正好贴在它上边。 */
+  /** 实测底部悬浮导航栏高度，页面和草稿浮层据此让位。 */
   function updateNavHeight() {
     const bar = navHost?.querySelector('.nav-bar');
     const height = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
     document.documentElement.style.setProperty('--nav-h', `${height}px`);
-  }
-
-  /** 离线提示条：断网图标。 */
-  function offlineIcon() {
-    return `
-      <span class="app-status-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
-          <path d="M12 20h.01"></path>
-          <path d="M8.5 16.5a5 5 0 0 1 7 0"></path>
-          <path d="M5 12.9a10 10 0 0 1 5.2-2.8"></path>
-          <path d="M19 12.9a10 10 0 0 0-3.3-2.1"></path>
-          <path d="M2 8.8a15 15 0 0 1 4.9-2.4"></path>
-          <path d="M22 8.8a15 15 0 0 0-9.1-4"></path>
-          <path d="m2 2 20 20"></path>
-        </svg>
-      </span>`;
-  }
-
-  /** 离线提示条：重试图标。 */
-  function retryIcon() {
-    return `
-      <span class="app-status-action-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true">
-          <path d="M20 11a8 8 0 1 0-2.34 5.66"></path>
-          <path d="M20 4v5h-5"></path>
-        </svg>
-      </span>`;
-  }
-
-  /**
-   * 离线提示条：贴在底部导航栏上边，缩成一行，说明本机数据可用、在线功能稍后恢复。
-   * 元素独立于 #app，重新渲染页面时不会被清掉。
-   */
-  function renderConnectionBanner() {
-    if (!statusHost) return;
-    const offline = state.online === false;
-    document.documentElement.classList.toggle('is-offline', offline);
-    statusHost.hidden = !offline;
-    if (!offline) {
-      statusHost.innerHTML = '';
-      document.documentElement.style.setProperty('--offline-h', '0px');
-      positionDraftLayer();
-      updateNavHeight();
-      return;
-    }
-    statusHost.innerHTML = `
-      ${offlineIcon()}
-      <span class="app-status-text">${esc(t('offline.banner'))}</span>
-      <button type="button" data-action="retry-server">${retryIcon()}<span>${esc(t('offline.action'))}</span></button>`;
-    const height = Math.round(statusHost.getBoundingClientRect().height);
-    document.documentElement.style.setProperty('--offline-h', `${height}px`);
-    positionDraftLayer();
-    updateNavHeight();
   }
 
   // ---- 导航图标：未选中线框、选中填充 --------------------------------------
@@ -6828,9 +6721,6 @@
     const target = event.target.closest('[data-action]');
     if (!target) return;
     switch (target.dataset.action) {
-      case 'retry-server':
-        retryServer();
-        break;
       case 'backup-export':
         if (backupExportInProgress) break;
         backupExportInProgress = true;
@@ -7225,8 +7115,6 @@
     true,
   );
 
-  // 离线提示条在 #app 之外，它的「重试」按钮也要能触发动作。
-  statusHost?.addEventListener('click', handleAction);
   // 草稿浮层在 #app 之外，列表里的打开 / 展开 / 删除都要能触发动作。
   overlayHost?.addEventListener('click', handleAction);
 
