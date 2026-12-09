@@ -2326,7 +2326,7 @@
   let navScrollRaf = 0;
   let navIgnoreScrollUntil = 0;
 
-  /** 导航栏重建后把「草稿 / ＋」状态重新贴到新按钮上。 */
+  /** 导航栏重建或重绘后，把「草稿 / ＋」状态同步到按钮。 */
   function paintCreateLabel() {
     const button = document.querySelector('.nav-create');
     if (!button) return;
@@ -4069,10 +4069,10 @@
    */
   function renderNavBar() {
     if (!navHost) return;
-    // 让旧的收缩过渡回调失效，避免重建导航后把新指示器的位置打乱。
-    navHost._compactToken = null;
     const route = parseRoute();
     if (['database', 'settings', 'new'].includes(route.name)) {
+      // 让旧的收缩过渡回调失效，避免重建导航后把新指示器的位置打乱。
+      navHost._compactToken = null;
       navHost.innerHTML = '';
       navHost.hidden = true;
       navHost.classList.remove('is-compact');
@@ -4084,14 +4084,32 @@
     // 只要已登录就常驻显示：任何页面（含等待服务器时）都不会缺失。
     const show = Boolean(state.user);
     navHost.hidden = !show;
-    // 记录上一次背景框停留的位置，重建 DOM 后让它从那里滑过来。
+    // 记录上一次背景框停留的位置；复用 DOM 时从当前位置平滑过渡。
     const renderedRect = readRenderedIndicatorRect();
     const previousRect = renderedRect || navIndicatorRect;
     const previousVisible = renderedRect !== null || navIndicatorVisible;
-    navHost.innerHTML = show ? navBar() : '';
+    let bar = show ? navHost.querySelector('.nav-bar') : null;
+    if (show) {
+      if (bar) {
+        const labelKeys = { home: 'nav.current', memories: 'nav.memories', discover: 'nav.discover', me: 'nav.me' };
+        for (const button of bar.querySelectorAll('.nav-btn[data-nav-name]')) {
+          const name = button.dataset.navName;
+          button.classList.toggle('is-active', name === currentRouteName);
+          const label = button.querySelector('.nav-label');
+          if (label && labelKeys[name]) label.textContent = t(labelKeys[name]);
+        }
+      } else {
+        navHost._compactToken = null;
+        navHost.innerHTML = navBar();
+        bar = navHost.querySelector('.nav-bar');
+      }
+    } else {
+      navHost._compactToken = null;
+      navHost.innerHTML = '';
+    }
     navHost.classList.toggle('is-compact', show && navCompact);
     if (show) {
-      // 导航栏是重建的，重新贴一次「草稿 / ＋」标签状态。
+      // 同步「草稿 / ＋」标签状态；已有按钮与 SVG 不重建。
       paintCreateLabel();
       positionNavIndicator(true, previousRect, previousVisible);
       pulseActiveNavIcon();
