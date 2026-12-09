@@ -370,13 +370,13 @@ code {
   transform: scale(1.1);
 }
 
-/* 行程：静态日历牌；未选中线框、选中填充，不叠加额外动画。 */
+/* 行程：静态日历牌；未选中线框、选中填充。 */
 
-/* 行程保持静止；其余按钮选中时轻微平滑放大。 */
+/* 行程日历图形本身保持静止；按钮图标与其他按钮共用平滑缩放。 */
 .nav-btn.nav-journeys .nav-icon,
 .nav-btn.nav-journeys.is-active .nav-icon {
   transform: scale(1);
-  transition: none;
+  transition: transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .nav-btn.nav-journeys:active {
