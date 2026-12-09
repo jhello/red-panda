@@ -1615,6 +1615,7 @@
     renderNavBar();
     // 草稿浮层浮在页面之上，每次重绘都要跟着刷新（语言切换、页面切换等）。
     renderDraftOverlay();
+    bindNavScrollBehavior();
     applyScreenFade();
   }
 
@@ -2319,6 +2320,10 @@
   let createLongPressed = false;
   let createPressStart = null;
   let lastCreateDownAt = 0;
+
+  let navCompact = false;
+  let navScrollY = 0;
+  let navScrollRaf = 0;
 
   /** 导航栏重建后把「草稿 / ＋」状态重新贴到新按钮上。 */
   function paintCreateLabel() {
@@ -4065,6 +4070,8 @@
     if (['database', 'settings', 'new'].includes(route.name)) {
       navHost.innerHTML = '';
       navHost.hidden = true;
+      navHost.classList.remove('is-compact');
+      navCompact = false;
       navIndicatorVisible = false;
       updateNavHeight();
       return;
@@ -4077,6 +4084,7 @@
     const previousRect = renderedRect || navIndicatorRect;
     const previousVisible = renderedRect !== null || navIndicatorVisible;
     navHost.innerHTML = show ? navBar() : '';
+    navHost.classList.toggle('is-compact', show && navCompact);
     if (show) {
       // 导航栏是重建的，重新贴一次「草稿 / ＋」标签状态。
       paintCreateLabel();
@@ -4093,6 +4101,46 @@
     const bar = navHost?.querySelector('.nav-bar');
     const height = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
     document.documentElement.style.setProperty('--nav-h', `${height}px`);
+  }
+
+  function setNavCompact(compact) {
+    if (navCompact === compact) return;
+    navCompact = compact;
+    if (!navHost || navHost.hidden) return;
+    navHost.classList.toggle('is-compact', compact);
+    const sync = () => {
+      updateNavHeight();
+      repositionNavIndicator(false);
+      positionDraftLayer();
+    };
+    // 过渡期间多次对齐，避免指示器与按钮动画脱节。
+    requestAnimationFrame(sync);
+    setTimeout(sync, 320);
+  }
+
+  function bindNavScrollBehavior() {
+    const screen = activeScreen();
+    if (!screen) return;
+    navScrollY = screen.scrollTop || 0;
+    // 新页面从顶部开始时恢复完整导航。
+    if (navScrollY <= 8) setNavCompact(false);
+    screen.addEventListener('scroll', () => {
+      if (navScrollRaf) return;
+      navScrollRaf = requestAnimationFrame(() => {
+        navScrollRaf = 0;
+        const current = screen.scrollTop || 0;
+        const delta = current - navScrollY;
+        if (Math.abs(delta) < 8) return;
+        if (current <= 8) {
+          setNavCompact(false);
+        } else if (delta > 0) {
+          setNavCompact(true);   // 上划页面（内容上移）时收起
+        } else {
+          setNavCompact(false);  // 下划页面时恢复
+        }
+        navScrollY = current;
+      });
+    }, { passive: true });
   }
 
   // ---- 导航图标：未选中线框、选中填充 --------------------------------------
@@ -6720,6 +6768,7 @@
     }
     const target = event.target.closest('[data-action]');
     if (!target) return;
+    if (target.closest('.nav-bar')) setNavCompact(false);
     switch (target.dataset.action) {
       case 'backup-export':
         if (backupExportInProgress) break;

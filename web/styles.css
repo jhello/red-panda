@@ -309,16 +309,16 @@ code {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 4px 4px;
+  padding: 6px 4px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 16px;
   background: transparent;
   color: var(--muted);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
   text-align: center;
-  transition: background 0.18s ease, color 0.18s ease;
+  transition: background 0.18s ease, color 0.18s ease, padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
 }
 
 .nav-btn:hover {
@@ -387,6 +387,53 @@ code {
 .nav-label {
   max-width: 100%;
   line-height: 1.15;
+  display: block;
+  overflow: hidden;
+  max-height: 16px;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.24s ease, max-height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), margin 0.28s ease;
+}
+
+.app-nav.is-compact .nav-bar {
+  gap: 2px;
+  padding: 5px 8px;
+}
+
+.app-nav.is-compact .nav-btn {
+  gap: 0;
+  padding: 8px 2px;
+}
+
+.app-nav.is-compact .nav-label {
+  opacity: 0;
+  max-height: 0;
+  transform: translateY(4px);
+  margin-top: 0;
+}
+
+.app-nav.is-compact .nav-icon {
+  transform: scale(0.88);
+}
+
+.app-nav.is-compact .nav-btn.is-active .nav-icon {
+  transform: scale(1);
+}
+
+.app-nav.is-compact .nav-btn.nav-journeys .nav-icon,
+.app-nav.is-compact .nav-btn.nav-journeys.is-active .nav-icon {
+  transform: scale(0.88);
+  transition: transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.app-nav.is-compact .nav-btn.nav-create {
+  width: 48px;
+  height: 48px;
+  font-size: 24px;
+}
+
+.app-nav.is-compact .nav-btn.nav-create.is-draft {
+  font-size: 11px;
 }
 
 /* 选中背景框：在按钮之间平滑滑动 */
@@ -437,6 +484,7 @@ code {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   touch-action: manipulation;
+  transition: width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), font-size 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
 }
 
 .nav-btn.nav-create:active {
@@ -1681,14 +1729,15 @@ img.seal {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: 4px;
+  padding: 6px 8px;
   background: var(--glass-bar-strong);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   border: 1px solid var(--glass-line);
   border-radius: 999px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.04);
+  transition: padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 /* 带悬浮导航栏的页面底部留出空间 */
