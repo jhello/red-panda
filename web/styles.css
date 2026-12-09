@@ -319,15 +319,20 @@ code {
   letter-spacing: 0.02em;
   text-align: center;
   overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  tap-highlight-color: transparent;
   transition: background 0.18s ease, color 0.18s ease, padding 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), gap 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), flex-basis 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), transform 0.18s ease;
 }
 
-.nav-btn:hover {
-  background: var(--tint);
+@media (hover: hover) and (pointer: fine) {
+  .nav-btn:hover {
+    background: var(--tint);
+  }
 }
 
 .nav-btn.is-active,
-.nav-btn.is-active:hover {
+.nav-btn.is-active:hover,
+.nav-btn.is-active:active {
   color: var(--ink);
   background: transparent;
   font-size: 12px;

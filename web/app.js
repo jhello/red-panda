@@ -4069,6 +4069,8 @@
    */
   function renderNavBar() {
     if (!navHost) return;
+    // 让旧的收缩过渡回调失效，避免重建导航后把新指示器的位置打乱。
+    navHost._compactToken = null;
     const route = parseRoute();
     if (['database', 'settings', 'new'].includes(route.name)) {
       navHost.innerHTML = '';
@@ -4149,7 +4151,12 @@
       repositionNavIndicator(false);
     }
 
+    // 用令牌避免过期回调在页面切换/重建导航后误伤新的指示器动画。
+    const token = Symbol('nav-compact');
+    navHost._compactToken = token;
     const finish = () => {
+      if (!navHost || navHost._compactToken !== token) return;
+      if (navHost.hidden || navHost.classList.contains('is-compact') !== compact) return;
       updateNavHeight();
       repositionNavIndicator(false);
       positionDraftLayer();
