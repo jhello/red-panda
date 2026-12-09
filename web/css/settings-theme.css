@@ -74,6 +74,13 @@
 .paw-btn{border:0;background:transparent;color:var(--ink-soft);padding:10px;display:grid;place-items:center}
 .paw-btn svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .me-page{padding-top:8px}
+.me-quick-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:2px 0 18px}
+.me-quick-action{border:0;background:transparent;padding:0;display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--ink);min-width:0}
+.me-quick-icon{width:58px;height:58px;border-radius:50%;display:grid;place-items:center;background:var(--paper-deep);color:var(--ink);box-shadow:none}
+.me-quick-action:hover .me-quick-icon,.me-quick-action:focus-visible .me-quick-icon{background:var(--card)}
+.me-quick-action:focus-visible{outline:2px solid var(--seal);outline-offset:4px;border-radius:12px}
+.me-quick-icon svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.me-quick-label{font-size:12px;line-height:1.35;color:var(--ink-soft);text-align:center;word-break:break-word}
 .footprint-card{width:100%;border:0;border-radius:var(--radius);background:var(--paper-deep);text-align:left;padding:20px;color:var(--ink);box-shadow:none}
 .footprint-copy{display:flex;justify-content:space-between;align-items:center}
 .footprint-copy strong{font-size:19px}.footprint-copy span,.footprint-card p{color:var(--muted);font-size:13px}

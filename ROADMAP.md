@@ -6,6 +6,11 @@
 
 ## 已完成
 
+### 我页面快捷入口（已验证）
+- 「我」页足迹卡片上方新增四个圆形按钮：常用地址、证件与签证、语言与地区、设置；足迹卡片上方原位置与右上角设置入口整理为统一快捷区。
+- 移除页面右上角设置按钮；设置首页移除常用地址、证件与签证、语言与地区入口，原 `#/settings/origin`、`#/settings/documents`、`#/settings/language` 路由仍可从快捷按钮进入。
+- `node --check web/app.js`、`cd server && node --test`（76/76）、`./scripts/build-android.sh`、`adb install -r build/android/red-panda.apk`、Android 启动均通过。
+
 ### 底部导航图标与滑动选中背景（已验证）
 - 「行程 / 回忆 / 发现 / 我」导航按钮加入独立线框 / 填充 SVG 图标；四个图标整体放大，未选中项图标与文字略小、略淡；按钮内外留白收紧；三语文案不变。
 - 选中项图标平滑轻放大，但「行程」保持静止；四组「行程 / 回忆 / 发现 / 我」选中 / 未选中 SVG 图标均替换为 `first_preview_icons_svg.zip` 用户提供版本；保留每张图原始 viewBox 与路径、`currentColor`、`fill-rule="evenodd"`、`clip-rule="evenodd"` 与真透明镂空；「行程」不叠加动画。
