@@ -5070,7 +5070,13 @@
   function renderMe() {
     const places = (state.journeys || []).filter((journey) => journey.destination || journey.name);
     const displayName = state.user?.displayName || state.user?.email?.split('@')[0] || t('nav.me');
-    app.innerHTML = `<div class="screen me-screen"><header class="me-head"><button type="button" class="me-name-edit" id="me-name-edit">${esc(displayName)}</button><button class="paw-btn" data-action="settings" aria-label="${t('settings.title')}"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="4.7" cy="9.9" rx="1.9" ry="2.3" transform="rotate(-28 4.7 9.9)"/><ellipse cx="9.2" cy="5.9" rx="1.9" ry="2.4" transform="rotate(-12 9.2 5.9)"/><ellipse cx="14.8" cy="5.9" rx="1.9" ry="2.4" transform="rotate(12 14.8 5.9)"/><ellipse cx="19.3" cy="9.9" rx="1.9" ry="2.3" transform="rotate(28 19.3 9.9)"/><path d="M12 12c-3.1 0-5.2 2.3-5.2 4.8 0 1.8 1.3 3 3 3 1.1 0 1.6-.7 2.2-.7s1.1.7 2.2.7c1.7 0 3-1.2 3-3 0-2.5-2.1-4.8-5.2-4.8Z"/></svg></button></header><main class="page me-page"><button class="footprint-card" data-action="journeys"><div class="footprint-copy"><strong>${t('me.footprints')}</strong><span id="footprint-count">${places.length} ${t('me.destinations', { n: places.length })}</span></div><div class="footprint-map" id="footprint-map" aria-label="${t('me.worldFootprints')}">${footprintHexMap(places)}</div><p>${t('me.footprintsSub')}</p></button></main></div>`;
+    const quickIcon = (name) => {
+      if (name === 'origin') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.2-5.2-6.2-10.1A6.2 6.2 0 0 1 12 4.7a6.2 6.2 0 0 1 6.2 6.2C18.2 15.8 12 21 12 21Z"/><circle cx="12" cy="10.8" r="2.5"/></svg>';
+      if (name === 'documents') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.8h7l4.2 4.2v12.2a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.8a1 1 0 0 1 1-1Z"/><path d="M14 3.8v4.2h4.2"/><path d="M9 13h6M9 16.5h6"/></svg>';
+      if (name === 'language') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a14 14 0 0 1 0 17M12 3.5a14 14 0 0 0 0 17"/></svg>';
+      return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h10M4 16.5h10"/><circle cx="17" cy="7.5" r="2"/><circle cx="7" cy="16.5" r="2"/></svg>';
+    };
+    app.innerHTML = `<div class="screen me-screen"><header class="me-head"><button type="button" class="me-name-edit" id="me-name-edit">${esc(displayName)}</button></header><main class="page me-page"><div class="me-quick-actions" aria-label="${esc(t('settings.title'))}"><button class="me-quick-action" data-action="settings-section" data-section="origin"><span class="me-quick-icon">${quickIcon('origin')}</span><span class="me-quick-label">${esc(t('settings.originTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="documents"><span class="me-quick-icon">${quickIcon('documents')}</span><span class="me-quick-label">${esc(t('settings.documentsTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="language"><span class="me-quick-icon">${quickIcon('language')}</span><span class="me-quick-label">${esc(t('settings.languageTitle'))}</span></button><button class="me-quick-action" data-action="settings"><span class="me-quick-icon">${quickIcon('settings')}</span><span class="me-quick-label">${esc(t('settings.title'))}</span></button></div><button class="footprint-card" data-action="journeys"><div class="footprint-copy"><strong>${t('me.footprints')}</strong><span id="footprint-count">${places.length} ${t('me.destinations', { n: places.length })}</span></div><div class="footprint-map" id="footprint-map" aria-label="${t('me.worldFootprints')}">${footprintHexMap(places)}</div><p>${t('me.footprintsSub')}</p></button></main></div>`;
 
     const nameButton = document.getElementById('me-name-edit');
     nameButton?.addEventListener('click', () => {
@@ -5217,7 +5223,7 @@
       return;
     }
     if (!publicView && !section) {
-      const entries = [['language',t('settings.languageTitle'),'globe'],['theme',t('settings.themeTitle'),'theme'],['account-security',t('settings.accountSecurity'),'person'],['origin',t('settings.originTitle'),'origin'],['documents',t('settings.documentsTitle'),'documents'],['data',t('settings.dataBackup'),'data'],['about',t('settings.aboutTitle'),'about']];
+      const entries = [['theme',t('settings.themeTitle'),'theme'],['account-security',t('settings.accountSecurity'),'person'],['data',t('settings.dataBackup'),'data'],['about',t('settings.aboutTitle'),'about']];
       const iconSvg = (icon) => {
         if (icon === 'globe') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>';
         if (icon === 'theme') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>';
@@ -7164,24 +7170,24 @@
   };
   navHost?.addEventListener('click', handleAction);
 
-  // 点击非“+”导航按钮时，导航条整体短时放大再回弹，模拟实体按压感。
+  // 点击非“+”导航按钮时，导航条整体短时放大；松手后回弹，模拟实体按压感。
   const pressNavBar = () => {
     const bar = navHost?.querySelector('.nav-bar');
-    if (!bar) return;
-    bar.classList.remove('is-pressing');
-    // 重新触发动画
-    void bar.offsetWidth;
-    bar.classList.add('is-pressing');
+    if (bar) bar.classList.add('is-pressing');
+  };
+  const releaseNavBar = () => {
+    const bar = navHost?.querySelector('.nav-bar');
+    if (bar) bar.classList.remove('is-pressing');
   };
   navHost?.addEventListener('pointerdown', (event) => {
     const btn = event.target.closest('.nav-btn:not(.nav-create)');
     if (!btn || !navHost?.contains(btn)) return;
     pressNavBar();
   });
-  navHost?.addEventListener('animationend', (event) => {
-    if (event.target?.classList?.contains('nav-bar')) {
-      event.target.classList.remove('is-pressing');
-    }
+  navHost?.addEventListener('pointerup', releaseNavBar);
+  navHost?.addEventListener('pointercancel', releaseNavBar);
+  navHost?.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'mouse' || event.buttons === 0) releaseNavBar();
   });
 
   // ---- 加号手势：单击浮出草稿，双击 / 长按直接新建 ------------------------
