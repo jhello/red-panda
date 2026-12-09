@@ -2325,6 +2325,8 @@
   let navScrollY = 0;
   let navScrollRaf = 0;
   let navIgnoreScrollUntil = 0;
+  let navResizeRaf = 0;
+  let navResizeTimer = null;
 
   /** 导航栏重建或重绘后，把「草稿 / ＋」状态同步到按钮。 */
   function paintCreateLabel() {
@@ -4063,6 +4065,28 @@
     }
   }
 
+  function updateNavLayoutMetrics() {
+    if (!navHost?.querySelector('.nav-bar')) return;
+    updateNavHeight();
+    repositionNavIndicator(false);
+    positionDraftLayer();
+  }
+
+  /** Rotation / viewport changes can reach resize before CSS layout transitions settle. */
+  function scheduleNavIndicatorReposition() {
+    if (navResizeRaf) cancelAnimationFrame(navResizeRaf);
+    if (navResizeTimer) clearTimeout(navResizeTimer);
+    navResizeRaf = requestAnimationFrame(() => {
+      navResizeRaf = 0;
+      updateNavLayoutMetrics();
+    });
+    // .nav-bar / .nav-btn use .32s layout transitions in landscape and compact states.
+    navResizeTimer = setTimeout(() => {
+      navResizeTimer = null;
+      updateNavLayoutMetrics();
+    }, 340);
+  }
+
   /**
    * 常驻底部导航：渲染在 #app-nav 宿主里（不随页面内容重绘），
    * fixed 定位 + 高 z-index，永远悬浮在底部且不被任何页面遮盖。
@@ -4316,12 +4340,29 @@
   }
 
   function measureNavButtonRect(bar, button) {
-    return {
+    const fallback = {
       left: button.offsetLeft,
       top: button.offsetTop,
       width: button.offsetWidth,
       height: button.offsetHeight,
     };
+    try {
+      const barMatrix = new DOMMatrixReadOnly(getComputedStyle(bar).transform || 'none');
+      const buttonMatrix = new DOMMatrixReadOnly(getComputedStyle(button).transform || 'none');
+      if (!barMatrix.isIdentity || !buttonMatrix.isIdentity) return fallback;
+
+      const barRect = bar.getBoundingClientRect();
+      const rect = button.getBoundingClientRect();
+      const barStyle = getComputedStyle(bar);
+      return {
+        left: rect.left - barRect.left - (Number.parseFloat(barStyle.borderLeftWidth) || 0),
+        top: rect.top - barRect.top - (Number.parseFloat(barStyle.borderTopWidth) || 0),
+        width: rect.width,
+        height: rect.height,
+      };
+    } catch {
+      return fallback;
+    }
   }
 
   /** 重建 DOM 前读取背景框此刻的实际位置（支持切换中再切换）。 */
@@ -7557,6 +7598,7 @@
     updateNavHeight();
     repositionNavIndicator(false);
     syncScreenFade();
+    scheduleNavIndicatorReposition();
     if (currentRouteName === 'new') {
       // 宽屏时按用户偏好显示分屏，窄屏时不分屏；软键盘只改变高度，不能重建页面。
       const nextSplit = planState.splitPreferred && window.innerWidth >= 700;
