@@ -2373,6 +2373,7 @@
 
   /** 长按 / 双击：丢开草稿列表，直接进入全新旅程草稿页。 */
   function openFreshDraftPage() {
+    setNavCompact(false);
     cancelCreateTap();
     resetDraftLabel();
     resetPlanState();
@@ -2382,6 +2383,7 @@
 
   /** 普通单击：有草稿就浮出列表，变回加号后再点则新建，没草稿直接新建。 */
   function handleCreateTap() {
+    setNavCompact(false);
     if (draftOverlayOpen) {
       if (draftLabelActive) {
         // 「草稿」还亮着时再点一次：收起列表。
@@ -4122,8 +4124,6 @@
     const screen = activeScreen();
     if (!screen) return;
     navScrollY = screen.scrollTop || 0;
-    // 新页面从顶部开始时恢复完整导航。
-    if (navScrollY <= 8) setNavCompact(false);
     screen.addEventListener('scroll', () => {
       if (navScrollRaf) return;
       navScrollRaf = requestAnimationFrame(() => {
@@ -4131,11 +4131,9 @@
         const current = screen.scrollTop || 0;
         const delta = current - navScrollY;
         if (Math.abs(delta) < 8) return;
-        if (current <= 8) {
-          setNavCompact(false);
-        } else if (delta > 0) {
+        if (delta > 0) {
           setNavCompact(true);   // 上划页面（内容上移）时收起
-        } else {
+        } else if (delta < 0) {
           setNavCompact(false);  // 下划页面时恢复
         }
         navScrollY = current;

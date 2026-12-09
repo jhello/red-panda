@@ -396,13 +396,15 @@ code {
 }
 
 .app-nav.is-compact .nav-bar {
+  width: min(100%, 292px);
   gap: 2px;
-  padding: 5px 8px;
+  padding: 5px 6px;
 }
 
 .app-nav.is-compact .nav-btn {
   gap: 0;
   padding: 8px 2px;
+  min-width: 44px;
 }
 
 .app-nav.is-compact .nav-label {
@@ -1737,7 +1739,7 @@ img.seal {
   border: 1px solid var(--glass-line);
   border-radius: 999px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.04);
-  transition: padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+  transition: padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), max-width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 /* 带悬浮导航栏的页面底部留出空间 */
@@ -1789,6 +1791,11 @@ img.seal {
     width: min(100%, 460px);
     padding: 6px 10px;
     gap: 6px;
+  }
+  .app-nav.is-compact .nav-bar {
+    width: min(100%, 320px);
+    padding: 5px 8px;
+    gap: 2px;
   }
   .nav-btn {
     padding: 4px 2px;
