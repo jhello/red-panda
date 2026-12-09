@@ -4105,7 +4105,10 @@
   function updateNavHeight() {
     const bar = navHost?.querySelector('.nav-bar');
     const height = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
-    document.documentElement.style.setProperty('--nav-h', `${height}px`);
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--nav-h', `${height}px`);
+    // 导航收缩只改变浮层自身高度，不能缩短页面；底部留白始终按展开高度预留。
+    if (!navCompact && height > 0) rootStyle.setProperty('--nav-h-expanded', `${height}px`);
   }
 
   function setNavCompact(compact) {

@@ -24,8 +24,9 @@
   --safe-right: 0px;
   --safe-bottom-native: 0px;
   --safe-bottom: 0px;
-  /* 底部悬浮导航栏高度（JS 实测） */
+  /* 底部悬浮导航栏高度（JS 实测）；展开高度用于稳定页面底部留白 */
   --nav-h: 96px;
+  --nav-h-expanded: 96px;
 
   /* 半透明玻璃层与输入控件，深色模式会覆盖这些值 */
   --glass-bar: rgba(246, 246, 244, 0.9);
@@ -1757,9 +1758,9 @@ img.seal {
   transform: translateZ(0) scale(1.03);
 }
 
-/* 带悬浮导航栏的页面底部留出空间 */
+/* 带悬浮导航栏的页面底部留出空间；用展开高度避免导航收缩改变文档高度 */
 .page.has-nav {
-  padding-bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 24px);
+  padding-bottom: calc(var(--nav-h-expanded, var(--nav-h, 96px)) + var(--safe-bottom) + 24px);
 }
 
 /* toast 抬到导航栏之上 */
