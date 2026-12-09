@@ -2324,6 +2324,7 @@
   let navCompact = false;
   let navScrollY = 0;
   let navScrollRaf = 0;
+  let navIgnoreScrollUntil = 0;
 
   /** 导航栏重建后把「草稿 / ＋」状态重新贴到新按钮上。 */
   function paintCreateLabel() {
@@ -4110,10 +4111,16 @@
     navCompact = compact;
     if (!navHost || navHost.hidden) return;
     navHost.classList.toggle('is-compact', compact);
+    // 导航高度变化会影响页面留白/滚动位置，短暂忽略由此产生的滚动事件。
+    navIgnoreScrollUntil = Date.now() + 350;
+    const screen = activeScreen();
+    if (screen) navScrollY = screen.scrollTop || 0;
     const sync = () => {
       updateNavHeight();
       repositionNavIndicator(false);
       positionDraftLayer();
+      const s = activeScreen();
+      if (s) navScrollY = s.scrollTop || 0;
     };
     // 过渡期间多次对齐，避免指示器与按钮动画脱节。
     requestAnimationFrame(sync);
@@ -4128,13 +4135,20 @@
       if (navScrollRaf) return;
       navScrollRaf = requestAnimationFrame(() => {
         navScrollRaf = 0;
+        if (Date.now() < navIgnoreScrollUntil) {
+          const s = activeScreen();
+          navScrollY = s ? (s.scrollTop || 0) : navScrollY;
+          return;
+        }
         const current = screen.scrollTop || 0;
         const delta = current - navScrollY;
         if (Math.abs(delta) < 8) return;
+        const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
         if (delta > 0) {
           setNavCompact(true);   // 上划页面（内容上移）时收起
         } else if (delta < 0) {
-          setNavCompact(false);  // 下划页面时恢复
+          // 底部回弹时 scrollTop 会向上抖动，但仍贴着底部；这种情况不恢复导航条。
+          if (current < maxScroll - 4) setNavCompact(false);
         }
         navScrollY = current;
       });
