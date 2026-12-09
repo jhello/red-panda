@@ -7,7 +7,7 @@
 ## 已完成
 
 ### 我页面快捷入口（已验证）
-- 「我」页足迹卡片上方新增四个圆形按钮：常用地址、证件与签证、语言与地区、设置；足迹卡片上方原位置与右上角设置入口整理为统一快捷区。
+- 「我」页足迹卡片上方新增四个圆形按钮：常用地址、证件与签证、语言与地区、设置；足迹卡片上方原位置与右上角设置入口整理为统一快捷区；设置按钮保留原小熊猫爪图标。
 - 移除页面右上角设置按钮；设置首页移除常用地址、证件与签证、语言与地区入口，原 `#/settings/origin`、`#/settings/documents`、`#/settings/language` 路由仍可从快捷按钮进入。
 - `node --check web/app.js`、`cd server && node --test`（76/76）、`./scripts/build-android.sh`、`adb install -r build/android/red-panda.apk`、Android 启动均通过。
 
