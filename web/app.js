@@ -7164,6 +7164,26 @@
   };
   navHost?.addEventListener('click', handleAction);
 
+  // 点击非“+”导航按钮时，导航条整体短时放大再回弹，模拟实体按压感。
+  const pressNavBar = () => {
+    const bar = navHost?.querySelector('.nav-bar');
+    if (!bar) return;
+    bar.classList.remove('is-pressing');
+    // 重新触发动画
+    void bar.offsetWidth;
+    bar.classList.add('is-pressing');
+  };
+  navHost?.addEventListener('pointerdown', (event) => {
+    const btn = event.target.closest('.nav-btn:not(.nav-create)');
+    if (!btn || !navHost?.contains(btn)) return;
+    pressNavBar();
+  });
+  navHost?.addEventListener('animationend', (event) => {
+    if (event.target?.classList?.contains('nav-bar')) {
+      event.target.classList.remove('is-pressing');
+    }
+  });
+
   // ---- 加号手势：单击浮出草稿，双击 / 长按直接新建 ------------------------
   function navCreateFrom(event) {
     const el = event.target;
