@@ -319,7 +319,7 @@ code {
   letter-spacing: 0.02em;
   text-align: center;
   overflow: hidden;
-  transition: background 0.18s ease, color 0.18s ease, padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), flex-basis 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
+  transition: background 0.18s ease, color 0.18s ease, padding 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), gap 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), flex-basis 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), transform 0.18s ease;
 }
 
 .nav-btn:hover {
@@ -394,7 +394,7 @@ code {
   white-space: nowrap;
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 0.22s ease, max-height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), max-width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), margin 0.28s ease;
+  transition: opacity 0.22s ease, max-height 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), max-width 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), transform 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), margin 0.32s ease;
 }
 
 .app-nav.is-compact .nav-bar {
@@ -451,9 +451,9 @@ code {
   border-radius: 999px;
   background: var(--paper-deep);
   transition:
-    transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
-    width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
-    height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1),
+    transform 0.32s cubic-bezier(0.25, 0.1, 0.25, 1),
+    width 0.32s cubic-bezier(0.25, 0.1, 0.25, 1),
+    height 0.32s cubic-bezier(0.25, 0.1, 0.25, 1),
     opacity 0.18s ease;
   will-change: transform, width;
 }
@@ -1743,7 +1743,8 @@ img.seal {
   border: 1px solid var(--glass-line);
   border-radius: 999px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.04);
-  transition: padding 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), gap 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), max-width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+  transform: translateZ(0);
+  transition: padding 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), gap 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), width 0.32s cubic-bezier(0.25, 0.1, 0.25, 1), max-width 0.32s cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 /* 带悬浮导航栏的页面底部留出空间 */

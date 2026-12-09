@@ -4110,34 +4110,63 @@
     if (navCompact === compact) return;
     navCompact = compact;
     if (!navHost || navHost.hidden) return;
-    navHost.classList.toggle('is-compact', compact);
+    const bar = navHost.querySelector('.nav-bar');
+    const indicator = navIndicatorEl(bar);
+    const activeBtn = bar?.querySelector('.nav-btn.is-active[data-nav-name]');
+    const fromRect = indicator && !indicator.classList.contains('is-hidden') ? readRenderedIndicatorRect() : null;
+
+    // 先测出目标布局（禁用过渡），再切回起始状态并让 CSS 自己平滑过渡，避免逐帧读写布局造成卡顿。
+    let targetRect = null;
+    if (bar && activeBtn) {
+      const els = [bar, ...bar.querySelectorAll('.nav-btn,.nav-label,.nav-icon,.nav-indicator')];
+      const prevs = els.map((el) => el.style.transition);
+      els.forEach((el) => { el.style.transition = 'none'; });
+      navHost.classList.toggle('is-compact', compact);
+      targetRect = measureNavButtonRect(bar, activeBtn);
+      // 回到起始状态
+      navHost.classList.toggle('is-compact', !compact);
+      // 强制应用起始布局
+      void bar.offsetWidth;
+      // 恢复过渡并触发真实动画
+      els.forEach((el, i) => { el.style.transition = prevs[i]; });
+      navHost.classList.toggle('is-compact', compact);
+    } else {
+      navHost.classList.toggle('is-compact', compact);
+    }
+
     // 导航高度变化会影响页面留白/滚动位置，短暂忽略由此产生的滚动事件。
     navIgnoreScrollUntil = Date.now() + 360;
     const screen = activeScreen();
     if (screen) navScrollY = screen.scrollTop || 0;
-    const sync = () => {
+
+    if (indicator && targetRect && fromRect) {
+      setNavIndicatorRect(indicator, fromRect, false);
+      void indicator.offsetWidth;
+      setNavIndicatorRect(indicator, targetRect, true);
+      navIndicatorRect = targetRect;
+      navIndicatorVisible = true;
+    } else {
+      repositionNavIndicator(false);
+    }
+
+    const finish = () => {
       updateNavHeight();
       repositionNavIndicator(false);
       positionDraftLayer();
       const s = activeScreen();
       if (s) navScrollY = s.scrollTop || 0;
     };
-    // 过渡期间持续对齐，避免选中背景/按钮与外框动画脱节。
-    const start = performance.now();
-    const tick = () => {
-      sync();
-      if (performance.now() - start < 320) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-    const bar = navHost.querySelector('.nav-bar');
+    // 过渡结束后再校准一次位置与高度即可。
     if (bar) {
       const onEnd = (event) => {
-        if (event.target !== bar || (event.propertyName !== 'width' && event.propertyName !== 'padding')) return;
+        if (event.target !== bar) return;
+        if (!['width', 'max-width', 'padding-left', 'padding-right'].includes(event.propertyName)) return;
         bar.removeEventListener('transitionend', onEnd);
-        sync();
+        finish();
       };
       bar.addEventListener('transitionend', onEnd);
     }
+    setTimeout(finish, 340);
   }
 
   function bindNavScrollBehavior() {
