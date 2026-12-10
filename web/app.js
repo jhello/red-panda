@@ -2735,20 +2735,21 @@
       if (dx > 0 && !canGoPast) tx = baseTx + dx * 0.25;
       if (dx < 0 && !canGoFuture) tx = baseTx + dx * 0.25;
       track.style.transform = `translateX(${tx}px) scaleX(${trackScaleX})`;
-      const scaleYTransform = progressY > 0 ? `scaleY(${scale})` : '';
+      // Every panel shrinks in both axes and moves down together; aspect ratio + heights stay synced.
+      const verticalTransform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
       if (pastSide) {
         pastSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
-        pastSide.style.transform = scaleYTransform;
+        pastSide.style.transform = verticalTransform;
         pastSide.style.transformOrigin = 'top center';
       }
       if (futureSide) {
         futureSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
-        futureSide.style.transform = scaleYTransform;
+        futureSide.style.transform = verticalTransform;
         futureSide.style.transformOrigin = 'top center';
       }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
-        current.style.transform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
+        current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
         current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
         current.style.boxShadow = shrink > 0.02 ? '0 10px 30px rgba(0,0,0,0.10)' : '';
