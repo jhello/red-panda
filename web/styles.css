@@ -2004,7 +2004,15 @@ img.seal {
 }
 .trip-neighbor-empty p { margin: 0; font-size: 15px; line-height: 1.7; }
 
-/* delete hold button */
+/* delete hold button (revealed by extra scroll past current trip bottom) */
+.trip-delete-reveal {
+  opacity: 0;
+  transform: translateY(18px) scale(0.94);
+  transform-origin: top center;
+  pointer-events: none;
+  transition: opacity .28s ease, transform .32s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: opacity, transform;
+}
 .trip-delete-wrap {
   display: flex;
   flex-direction: column;

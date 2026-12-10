@@ -2408,7 +2408,6 @@
           </div>
         </section>
 
-        ${showActions ? tripDeleteButtonMarkup(journey) : ''}
       </div>`;
   }
 
@@ -2513,6 +2512,10 @@
                 </div>
                 <div class="trip-side trip-side-current" id="trip-side-current">
                   ${tripCardMarkup(displayAnchor, { showActions: true, emptyTitleKey: 'trip.emptyTitle', emptySubKey: 'trip.emptySub' })}
+                  ${displayAnchor ? `
+                    <div class="trip-delete-reveal" id="trip-delete-reveal" aria-hidden="true">
+                      ${tripDeleteButtonMarkup(displayAnchor)}
+                    </div>` : ''}
                 </div>
                 <div class="trip-side trip-side-future" id="trip-side-future">
                   ${tripNeighborMarkup(future, 'future')}
@@ -2663,6 +2666,18 @@
     let scrollMomentumRaf = 0;
     let scrollMomentumSide = null;
 
+    function setDeleteReveal(progress) {
+      const reveal = document.getElementById('trip-delete-reveal');
+      if (!reveal) return;
+      const p = Math.max(0, Math.min(1, Number(progress) || 0));
+      reveal.style.opacity = String(p);
+      reveal.style.transform = `translateY(${(1 - p) * 18}px) scale(${0.94 + p * 0.06})`;
+      reveal.style.pointerEvents = p > 0.02 ? 'auto' : 'none';
+      reveal.classList.toggle('is-revealing', p > 0.02);
+      reveal.classList.toggle('is-revealed', p >= 0.98);
+      reveal.setAttribute('aria-hidden', p > 0.02 ? 'false' : 'true');
+    }
+
     function cancelMomentumScroll() {
       if (scrollMomentumRaf) cancelAnimationFrame(scrollMomentumRaf);
       scrollMomentumRaf = 0;
@@ -2802,6 +2817,8 @@
       const side = currentSide();
       // We emulate scroll/pull/switch ourselves (touch-action:none); stop native from also acting.
       e.preventDefault();
+      const startScrollTop = side?.scrollTop || 0;
+      const startMaxScroll = Math.max(0, (side?.scrollHeight || 0) - (side?.clientHeight || 0));
       gest = {
         id: t.identifier,
         type: null,
@@ -2809,12 +2826,15 @@
         startY: t.clientY,
         dx: 0,
         dy: 0,
-        startScrollTop: side?.scrollTop || 0,
-        startedAtTop: (side?.scrollTop || 0) <= 1,
+        startScrollTop,
+        startMaxScroll,
+        startedAtTop: startScrollTop <= 1,
         lastY: e.touches[0].clientY,
         lastT: performance.now(),
         scrollVelocity: 0, // scrollTop px/ms
+        deleteReveal: 0,
       };
+      setDeleteReveal(0);
     }, { passive: false });
 
     viewport.addEventListener('touchmove', (e) => {
@@ -2867,6 +2887,17 @@
         gest.lastY = currentY;
         gest.lastT = now;
         if (side) side.scrollTop = gest.startScrollTop - dy;
+
+        // Reveal delete after user keeps scrolling upward past current trip bottom.
+        if (isCurrent) {
+          const revealDistance = Math.max(96, height() * 0.18);
+          const remainingToBottom = Math.max(0, (gest.startMaxScroll || 0) - (gest.startScrollTop || 0));
+          const upwardDistance = Math.max(0, -dy); // dy < 0 means finger swiped up
+          const extraBottomScroll = Math.max(0, upwardDistance - remainingToBottom);
+          const deleteReveal = Math.max(0, Math.min(1, extraBottomScroll / revealDistance));
+          gest.deleteReveal = deleteReveal;
+          setDeleteReveal(deleteReveal);
+        }
       }
     }, { passive: false });
 
@@ -2915,6 +2946,7 @@
       gest = null;
       stage.dataset.dragging = '0';
       cancelMomentumScroll();
+      setDeleteReveal(0);
       resetVisual(true);
     }, { passive: true });
 
