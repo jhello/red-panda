@@ -2528,6 +2528,7 @@
         const scrollTop = document.getElementById('trip-side-current')?.scrollTop || 0;
         state.journeys = fresh;
         renderTripStage({ anchorId: displayAnchor?.id || null, mode, preserveScroll: true });
+        bindNavScrollBehavior();
         const side = document.getElementById('trip-side-current');
         if (side && scrollTop) side.scrollTop = scrollTop;
       })
@@ -4618,6 +4619,14 @@
     }
   }
 
+  let navCompact = false;
+  let navScrollRaf = 0;
+  let navScrollY = 0;
+  let navIgnoreScrollUntil = 0;
+  let navResizeRaf = 0;
+  let navResizeTimer = null;
+  const navScrollBoundSources = new WeakSet();
+
   function updateNavLayoutMetrics() {
     if (!navHost?.querySelector('.nav-bar')) return;
     updateNavHeight();
@@ -4777,20 +4786,24 @@
   function bindNavScrollBehavior() {
     const screen = activeScreen();
     if (!screen) return;
-    navScrollY = screen.scrollTop || 0;
-    screen.addEventListener('scroll', () => {
+    // Trip page scrolls inside the current trip panel, not the outer screen.
+    const tripSide = screen.querySelector('#trip-side-current');
+    const scrollSource = tripSide || screen;
+    navScrollY = scrollSource.scrollTop || 0;
+    if (navScrollBoundSources.has(scrollSource)) return;
+    navScrollBoundSources.add(scrollSource);
+    scrollSource.addEventListener('scroll', () => {
       if (navScrollRaf) return;
       navScrollRaf = requestAnimationFrame(() => {
         navScrollRaf = 0;
+        const current = scrollSource.scrollTop || 0;
         if (Date.now() < navIgnoreScrollUntil) {
-          const s = activeScreen();
-          navScrollY = s ? (s.scrollTop || 0) : navScrollY;
+          navScrollY = current;
           return;
         }
-        const current = screen.scrollTop || 0;
         const delta = current - navScrollY;
         if (Math.abs(delta) < 8) return;
-        const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
+        const maxScroll = Math.max(0, scrollSource.scrollHeight - scrollSource.clientHeight);
         if (delta > 0) {
           setNavCompact(true);   // 上划页面（内容上移）时收起
         } else if (delta < 0) {
