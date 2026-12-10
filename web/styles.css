@@ -2111,9 +2111,13 @@ img.seal {
 .trip-stage.menu-mode .trip-stage-viewport {
   pointer-events: none;
 }
+.trip-stage.menu-mode .trip-side-current {
+  pointer-events: auto;
+}
 .trip-stage.menu-mode .trip-side-past,
 .trip-stage.menu-mode .trip-side-future {
   opacity: 0;
+  pointer-events: none;
 }
 .trip-peek-card {
   width: 100%;

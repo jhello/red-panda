@@ -2518,7 +2518,6 @@
                 </div>
               </div>
             </div>
-            ${tripPeekMarkup(displayAnchor)}
             ${displayAnchor ? `
               <div class="trip-delete-reveal" id="trip-delete-reveal" aria-hidden="true">
                 ${tripDeleteButtonMarkup(displayAnchor)}
@@ -2653,7 +2652,6 @@
     const stage = document.getElementById('trip-stage');
     const viewport = document.getElementById('trip-viewport');
     const track = document.getElementById('trip-track');
-    const peek = document.getElementById('trip-peek-card');
     if (!stage || !viewport || !track) return;
 
     const width = () => viewport.clientWidth || window.innerWidth || 1;
@@ -2661,6 +2659,7 @@
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
     const currentSide = () => document.getElementById('trip-side-current');
+    const getPeekHeight = () => Math.max(76, Math.min(120, height() * 0.14));
     const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
     const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
     let scrollMomentumRaf = 0;
@@ -2787,7 +2786,8 @@
       track.style.transform = `translateX(${-width()}px)`;
       if (current) {
         current.style.transition = transformTransition;
-        current.style.transform = `translateY(${height()}px) scale(0.92)`;
+        // No separate peek: current trip itself remains at screen bottom, with its own top edge.
+        current.style.transform = `translateY(${height() - getPeekHeight()}px) scale(0.92)`;
         current.style.borderRadius = '24px';
         current.style.overflowY = 'hidden';
       }
@@ -2796,10 +2796,6 @@
         menu.style.transition = `opacity .32s ease, transform .32s ${ease}`;
         menu.style.opacity = '1';
         menu.style.transform = 'translateY(0) scale(1)';
-      }
-      if (peek) {
-        peek.style.transition = '';
-        peek.style.transform = '';
       }
     }
 
@@ -2958,17 +2954,20 @@
       resetVisual(true);
     }, { passive: true });
 
-    // Peek drag (menu mode): pull up to restore. Peek sits flush at screen bottom.
-    if (peek) {
+    // Menu mode: drag current trip itself upward from bottom peek; no separate peek card.
+    const menuPeek = currentSide();
+    if (menuPeek) {
       let pDrag = null;
-      const currentTransformFor = (h, p) => `translateY(${h * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
-      peek.addEventListener('touchstart', (e) => {
+      const peekHeight = () => getPeekHeight();
+      const currentTransformFor = (h, p) => `translateY(${(h - peekHeight()) * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
+      menuPeek.addEventListener('touchstart', (e) => {
+        if (!stage.classList.contains('menu-mode')) return;
         if (!e.touches || e.touches.length !== 1) return;
         const t = e.touches[0];
         pDrag = { id: t.identifier, startY: t.clientY, dy: 0, dx: 0, startX: t.clientX };
-        peek.style.transition = 'none';
+        menuPeek.style.transition = 'none';
       }, { passive: true });
-      peek.addEventListener('touchmove', (e) => {
+      menuPeek.addEventListener('touchmove', (e) => {
         if (!pDrag || !e.touches) return;
         const t = Array.from(e.touches).find((tt) => tt.identifier === pDrag.id);
         if (!t) return;
@@ -2977,8 +2976,6 @@
         pDrag.dy = dy;
         pDrag.dx = dx;
         e.preventDefault();
-        const translate = dy < 0 ? dy : dy * 0.2;
-        peek.style.transform = `translateY(${translate}px)`;
         const current = currentSide();
         if (current && dy < 0) {
           const h = height();
@@ -2986,14 +2983,17 @@
           current.style.transition = 'none';
           current.style.transform = currentTransformFor(h, p);
           current.style.opacity = String(0.2 + 0.8 * p);
+        } else if (current && dy > 0) {
+          // Small downward resistance while peeking at bottom.
+          current.style.transition = 'none';
+          current.style.transform = `translateY(${(height() - peekHeight()) + dy * 0.12}px) scale(0.92)`;
         }
       }, { passive: false });
       const endPeek = () => {
         if (!pDrag) return;
         const dy = pDrag.dy;
         pDrag = null;
-        peek.style.transition = '';
-        peek.style.transform = '';
+        menuPeek.style.transition = '';
         const h = height();
         if (dy < -(h * 0.25)) {
           closeMenuMode(true);
@@ -3001,45 +3001,50 @@
           const current = currentSide();
           if (current) {
             current.style.transition = transformTransition;
-            current.style.transform = `translateY(${h}px) scale(0.92)`;
+            current.style.transform = `translateY(${h - peekHeight()}px) scale(0.92)`;
             current.style.opacity = '';
           }
         }
       };
-      peek.addEventListener('touchend', endPeek, { passive: true });
-      peek.addEventListener('touchcancel', endPeek, { passive: true });
+      menuPeek.addEventListener('touchend', endPeek, { passive: true });
+      menuPeek.addEventListener('touchcancel', endPeek, { passive: true });
 
       // Pointer fallback for mouse/devtools; avoid double-handling on touch.
       let pPointer = null;
-      peek.addEventListener('pointerdown', (e) => {
+      menuPeek.addEventListener('pointerdown', (e) => {
+        if (!stage.classList.contains('menu-mode')) return;
         if (e.pointerType === 'touch') return;
         if (e.button !== 0) return;
         pPointer = { startY: e.clientY, dy: 0, pointerId: e.pointerId };
-        try { peek.setPointerCapture(e.pointerId); } catch {}
-        peek.style.transition = 'none';
+        try { menuPeek.setPointerCapture(e.pointerId); } catch {}
+        menuPeek.style.transition = 'none';
       });
-      peek.addEventListener('pointermove', (e) => {
+      menuPeek.addEventListener('pointermove', (e) => {
         if (!pPointer || e.pointerId !== pPointer.pointerId || e.pointerType === 'touch') return;
         const dy = e.clientY - pPointer.startY;
         pPointer.dy = dy;
-        const translate = dy < 0 ? dy : dy * 0.2;
-        peek.style.transform = `translateY(${translate}px)`;
+        if (dy < 0) {
+          const h = height();
+          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
+          menuPeek.style.transform = currentTransformFor(h, p);
+          menuPeek.style.opacity = String(0.2 + 0.8 * p);
+        }
       });
       const endPeekPointer = (e) => {
         if (!pPointer || (e && e.pointerId !== pPointer.pointerId) || e?.pointerType === 'touch') return;
         const dy = pPointer.dy;
         pPointer = null;
-        peek.style.transition = '';
-        peek.style.transform = '';
+        menuPeek.style.transition = '';
         const h = height();
         if (dy < -(h * 0.25)) closeMenuMode(true);
         else {
-          const current = currentSide();
-          if (current) { current.style.transition = ''; current.style.transform = `translateY(${h}px) scale(0.92)`; current.style.opacity = ''; }
+          menuPeek.style.transition = transformTransition;
+          menuPeek.style.transform = `translateY(${h - peekHeight()}px) scale(0.92)`;
+          menuPeek.style.opacity = '';
         }
       };
-      peek.addEventListener('pointerup', endPeekPointer);
-      peek.addEventListener('pointercancel', endPeekPointer);
+      menuPeek.addEventListener('pointerup', endPeekPointer);
+      menuPeek.addEventListener('pointercancel', endPeekPointer);
     }
 
     resetVisual(false);
