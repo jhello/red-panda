@@ -1993,6 +1993,10 @@ img.seal {
   gap: 16px;
   min-height: 100%;
 }
+.trip-side-current .trip-stack {
+  transition: transform .32s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
 .trip-neighbor-empty {
   min-height: 60vh;
   display: flex;

@@ -2910,6 +2910,7 @@
       const { type, dx, dy } = gest;
       const releasedAt = performance.now();
       const scrollVelocity = releasedAt - (gest.lastT || releasedAt) <= 100 ? (gest.scrollVelocity || 0) : 0;
+      const deleteReveal = Number(gest.deleteReveal) || 0;
       const side = currentSide();
       gest = null;
       stage.dataset.dragging = '0';
@@ -2917,6 +2918,18 @@
       const w = width();
       const h = height();
       if (type === 'scroll') {
+        // Bottom delete reveal only stays if it was fully revealed before release;
+        // otherwise current trip snaps back and delete hides together.
+        if (isCurrent && deleteReveal > 0 && deleteReveal < 1) {
+          cancelMomentumScroll();
+          setDeleteReveal(0);
+          return;
+        }
+        if (isCurrent && deleteReveal >= 1) {
+          cancelMomentumScroll();
+          setDeleteReveal(1);
+          return;
+        }
         momentumScroll(side, scrollVelocity);
         return;
       }
