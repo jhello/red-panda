@@ -2077,17 +2077,24 @@ img.seal {
   right: 0;
   bottom: 0;
   z-index: 5;
-  display: none;
+  display: block;
   pointer-events: none;
   touch-action: none;
+  opacity: 0;
+  transform: translateY(100%);
+  transition: opacity .32s ease, transform .32s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 .trip-stage.menu-mode .trip-peek {
-  display: block;
   pointer-events: auto;
+  opacity: 1;
+  transform: translateY(0);
 }
 .trip-stage.menu-mode .trip-stage-viewport {
-  opacity: 0;
   pointer-events: none;
+}
+.trip-stage.menu-mode .trip-side-past,
+.trip-stage.menu-mode .trip-side-future {
+  opacity: 0;
 }
 .trip-peek-card {
   width: 100%;

@@ -2651,9 +2651,11 @@
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
     const currentSide = () => document.getElementById('trip-side-current');
+    const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
+    const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
 
     function setTrack(dx, dy, animate = false) {
-      track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
+      track.style.transition = animate ? `transform .32s ${ease}` : 'none';
       const w = width();
       const baseX = -w;
       const current = currentSide();
@@ -2670,7 +2672,7 @@
       if (dx < 0 && !canGoFuture) tx = baseTx + dx * 0.25;
       track.style.transform = `translateX(${tx}px) scaleX(${trackScaleX})`;
       if (current) {
-        current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
+        current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
         current.style.transformOrigin = 'top center';
         current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
@@ -2695,10 +2697,10 @@
     function resetVisual(animate = true) {
       const current = currentSide();
       const menu = stage.querySelector('.trip-menu-layer');
-      track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
+      track.style.transition = animate ? `transform .32s ${ease}` : 'none';
       track.style.transform = `translateX(${-width()}px)`;
       if (current) {
-        current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
+        current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = '';
         current.style.borderRadius = '';
         current.style.boxShadow = '';
@@ -2717,16 +2719,24 @@
       stage.classList.remove('peek-side');
       document.body.classList.add('trip-menu-open');
       const current = currentSide();
-      track.style.transition = 'none';
+      track.style.transition = `transform .32s ${ease}`;
       track.style.transform = `translateX(${-width()}px)`;
       if (current) {
-        current.style.transition = 'none';
+        current.style.transition = transformTransition;
         current.style.transform = `translateY(${height()}px) scale(0.92)`;
         current.style.borderRadius = '24px';
         current.style.overflowY = 'hidden';
       }
       const menu = stage.querySelector('.trip-menu-layer');
-      if (menu) { menu.style.opacity = '1'; menu.style.transform = 'translateY(0) scale(1)'; }
+      if (menu) {
+        menu.style.transition = `opacity .32s ease, transform .32s ${ease}`;
+        menu.style.opacity = '1';
+        menu.style.transform = 'translateY(0) scale(1)';
+      }
+      if (peek) {
+        peek.style.transition = '';
+        peek.style.transform = '';
+      }
     }
 
     function closeMenuMode(animate = true) {
@@ -2882,7 +2892,7 @@
         } else {
           const current = currentSide();
           if (current) {
-            current.style.transition = 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)';
+            current.style.transition = transformTransition;
             current.style.transform = `translateY(${h}px) scale(0.92)`;
             current.style.opacity = '';
           }

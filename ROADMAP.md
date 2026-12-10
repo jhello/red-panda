@@ -184,3 +184,4 @@
 - 2026-12-10：行程菜单移除“Reisemenü / Trip menu / 行程菜单”标题；保留「全部行程」「回收站」等菜单入口。Service Worker 缓存升至 `red-panda-shell-v53`。
 - 2026-12-10：行程页下拖“当前行程”时同步缩小水平与垂直尺寸。`.trip-stage-track` 整体 `scaleX` + `translateX` 居中，当前行程 `scaleY` 与下移联动；保持 `transform-origin`，让左右已渲染相邻行程从屏幕两侧露出，横向拖动时仍让菜单淡出；无相邻行程时仍只显示边界提示。真机 `ELI_AN00` CDP 验证 past/current/future 左右 `rect` 边缘在下拖过程中左右各露出一部分、当前 `width/height` 缩小、横向切换条件未改变。`node --check`、76/76 `node --test`；SW `red-panda-shell-v54`。
 - 2026-12-10：行程删除按钮外圈倒计时环默认隐藏；只有 `.trip-delete-btn.is-holding`（按住开始）后显示，松手取消/恢复后隐藏；倒计时进度仍从空到满，按压放大保留。Service Worker 缓存升至 `red-panda-shell-v55`。
+- 2026-12-10：平滑当前行程 → 底部卡片 / 底部卡片 → 当前行程过渡。`openMenuMode` 不再瞬间切换 `transition=none`；当前行程、缩放 / 下移、圆角、阴影、透明度、菜单与底部卡片使用约 `.32s` 同步过渡；菜单模式下隐藏左右相邻而保留当前行程参与过渡；底部卡 `display` 改为始终参与、用 `opacity + translateY + pointer-events` 平滑进出；底部卡上划过程已有连续 `p` 驱动，松手恢复 / 取消分别平滑完成 / 回弹。Service Worker `red-panda-shell-v56`。
