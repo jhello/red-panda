@@ -2713,11 +2713,19 @@
       stateGest.dy = 0;
       stateGest.axis = null;
       stateGest.pointerId = e.pointerId;
-      stateGest.startedAtTop = (currentSide()?.scrollTop || 0) <= 0;
+      stateGest.captured = false;
+      const side = currentSide();
+      stateGest.startedAtTop = (side?.scrollTop || 0) <= 0;
+      stateGest.scrollStartTop = side?.scrollTop || 0;
       stage.dataset.dragging = '1';
+    }
+
+    function capturePointer(e) {
+      if (stateGest.captured) return;
+      stateGest.captured = true;
+      const side = currentSide();
       track.style.transition = 'none';
-      const current = currentSide();
-      if (current) current.style.transition = 'none';
+      if (side) side.style.transition = 'none';
       try { viewport.setPointerCapture(e.pointerId); } catch {}
     }
 
@@ -2731,20 +2739,23 @@
         // determine axis
         if (adx > ady * 1.2) {
           stateGest.axis = 'x';
+          capturePointer(e);
         } else if (ady > adx * 1.2 && dy > 0 && stateGest.startedAtTop) {
-          stateGest.axis = 'y';
-        } else if (ady > adx * 1.2 && dy > 0 && !stateGest.startedAtTop) {
-          // normal scroll down; release gesture
-          stateGest.dragging = false;
-          stage.dataset.dragging = '0';
-          return;
+          stateGest.axis = 'y'; // pull-down menu gesture
+          capturePointer(e);
         } else {
-          // upward or ambiguous: let native scroll handle
-          stateGest.dragging = false;
-          stage.dataset.dragging = '0';
-          return;
+          // normal vertical content scroll (manual because touch-action:none)
+          stateGest.axis = 'scroll';
+          capturePointer(e);
         }
       }
+      if (stateGest.axis === 'scroll') {
+        const cur = currentSide();
+        if (cur) cur.scrollTop = stateGest.scrollStartTop - dy;
+        e.preventDefault();
+        return;
+      }
+      if (stateGest.axis !== 'x' && stateGest.axis !== 'y') return;
       stateGest.dx = stateGest.axis === 'x' ? dx : 0;
       stateGest.dy = stateGest.axis === 'y' ? Math.max(0, dy) : 0;
       e.preventDefault();
@@ -2760,7 +2771,7 @@
       const axis = stateGest.axis;
       const w = width();
       const h = height();
-      const commitX = Math.abs(dx) > w * 0.25;
+      const commitX = Math.abs(dx) > w * 0.5;
       const commitY = dy > h * 0.25;
 
       if (axis === 'x' && commitX) {
@@ -2791,6 +2802,7 @@
       }
 
       // For past/future, pulling down only snaps back (no menu)
+      if (axis === 'scroll' || !axis) return;
       resetVisual(true);
     }
 
