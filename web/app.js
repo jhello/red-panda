@@ -2705,7 +2705,7 @@
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = 1 - shrink * 0.12; // shrink current trip in both axes
+      const scale = 1 - shrink * 0.36; // shrink current trip in both axes
       // Shrink the track horizontally symmetrically, then center current panel;
       // this reveals both adjacent trips on left/right before horizontal swiping.
       const trackScaleX = progressY > 0 ? scale : 1;
