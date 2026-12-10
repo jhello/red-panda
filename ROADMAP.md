@@ -186,3 +186,4 @@
 - 2026-12-10：行程删除按钮外圈倒计时环默认隐藏；只有 `.trip-delete-btn.is-holding`（按住开始）后显示，松手取消/恢复后隐藏；倒计时进度仍从空到满，按压放大保留。Service Worker 缓存升至 `red-panda-shell-v55`。
 - 2026-12-10：平滑当前行程 → 底部卡片 / 底部卡片 → 当前行程过渡。`openMenuMode` 不再瞬间切换 `transition=none`；当前行程、缩放 / 下移、圆角、阴影、透明度、菜单与底部卡片使用约 `.32s` 同步过渡；菜单模式下隐藏左右相邻而保留当前行程参与过渡；底部卡 `display` 改为始终参与、用 `opacity + translateY + pointer-events` 平滑进出；底部卡上划过程已有连续 `p` 驱动，松手恢复 / 取消分别平滑完成 / 回弹。Service Worker `red-panda-shell-v56`。
 - 2026-12-10：行程页当前 / 相邻行程内部上下滚动加入惯性。因 `touch-action:none` + 自定义手势，`scroll` 手势记录 `lastY` / `lastT` / `scrollVelocity`，松手时若最近 `100ms` 仍有运动，用 `requestAnimationFrame` 按速度衰减继续滚动；限速 `3px/ms`；到顶 / 到底、内容不可滚动、重新按下、取消、进入菜单 / 离开菜单或页面重建时停止；最近已停住的 `touchend` 不触发惯性；滚动事件继续驱动边缘渐隐与导航缩放。Service Worker `red-panda-shell-v57`。
+- 2026-12-10：菜单模式底部卡片除行程标题外新增出发 / 返回日期。使用 `fmtDay()` 只显示日期、不显示时间；无日期显示 `—`；卡片略增高并增加底部内边距（`min-height` + `padding-bottom` + `var(--safe-bottom)`），仍保持卡片底部贴住屏幕下边缘、无外边距；避免与系统退出 app 手势区域干扰。Service Worker `red-panda-shell-v58`。

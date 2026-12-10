@@ -2437,11 +2437,18 @@
 
   function tripPeekMarkup(journey) {
     const name = journey?.name ? esc(journey.name) : esc(t('trip.currentTrip'));
+    const { depart, ret } = journey ? journeyRange(journey) : { depart: '', ret: '' };
+    const departDate = fmtDay(depart) || '—';
+    const returnDate = fmtDay(ret) || '—';
     return `
       <div class="trip-peek" id="trip-peek">
         <button class="trip-peek-card" type="button" id="trip-peek-card" aria-label="${esc(t('trip.currentTrip'))}">
           <span class="trip-peek-handle" aria-hidden="true"></span>
           <span class="trip-peek-title">${name}</span>
+          <span class="trip-peek-dates">
+            <span class="trip-peek-date"><span>${esc(t('plan.fieldDeparture'))}</span><b>${esc(departDate)}</b></span>
+            <span class="trip-peek-date"><span>${esc(t('plan.fieldReturnTrip'))}</span><b>${esc(returnDate)}</b></span>
+          </span>
         </button>
       </div>`;
   }
