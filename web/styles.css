@@ -1965,6 +1965,7 @@ img.seal {
   width: 300%;
   height: 100%;
   transform: translateX(-33.3333%);
+  transform-origin: left center;
   will-change: transform;
 }
 .trip-side {
@@ -1980,7 +1981,6 @@ img.seal {
 }
 .trip-side-past, .trip-side-future {
   opacity: 0.55;
-  transform: scale(0.96);
   transition: opacity .2s ease;
 }
 .trip-stage.peek-side .trip-side-past,

@@ -2654,19 +2654,24 @@
 
     function setTrack(dx, dy, animate = false) {
       track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
-      const baseX = -width();
-      let tx = baseX + dx;
-      if (dx > 0 && !canGoPast) tx = baseX + dx * 0.25;
-      if (dx < 0 && !canGoFuture) tx = baseX + dx * 0.25;
+      const w = width();
+      const baseX = -w;
       const current = currentSide();
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = 1 - shrink * 0.12;
-      track.style.transform = `translateX(${tx}px)`;
+      const scale = 1 - shrink * 0.12; // shrink current trip in both axes
+      // Shrink the track horizontally symmetrically, then center current panel;
+      // this reveals both adjacent trips on left/right before horizontal swiping.
+      const trackScaleX = progressY > 0 ? scale : 1;
+      const baseTx = progressY > 0 ? w * (1 - 3 * trackScaleX) / 2 : baseX;
+      let tx = baseTx + dx;
+      if (dx > 0 && !canGoPast) tx = baseTx + dx * 0.25;
+      if (dx < 0 && !canGoFuture) tx = baseTx + dx * 0.25;
+      track.style.transform = `translateX(${tx}px) scaleX(${trackScaleX})`;
       if (current) {
         current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
-        current.style.transform = progressY > 0 ? `translateY(${progressY}px) scale(${scale})` : '';
+        current.style.transform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
         current.style.transformOrigin = 'top center';
         current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
         current.style.boxShadow = shrink > 0.02 ? '0 10px 30px rgba(0,0,0,0.10)' : '';
@@ -2920,6 +2925,21 @@
     }
 
     resetVisual(false);
+  }
+
+  let draftLabelTimer = null;
+  let draftLabelActive = false;
+  let createPressStart = null;
+  let createPressTimer = null;
+  let createTapTimer = null;
+  let createLongPressed = false;
+  let lastCreateDownAt = 0;
+
+  /** Restore create-button label after temporary draft label. */
+  function paintCreateLabel() {
+    const btn = navHost?.querySelector('.nav-create');
+    if (!btn) return;
+    btn.textContent = draftLabelActive ? t('draft.title') : '＋';
   }
 
   /** 浮层收起或离开时立刻恢复加号。 */
