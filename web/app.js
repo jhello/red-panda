@@ -2721,18 +2721,31 @@
       const w = width();
       const baseX = -w;
       const current = currentSide();
+      const pastSide = document.getElementById('trip-side-past');
+      const futureSide = document.getElementById('trip-side-future');
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = 1 - shrink * 0.55; // shrink current trip in both axes
-      // Shrink the track horizontally symmetrically, then center current panel;
-      // this reveals both adjacent trips on left/right before horizontal swiping.
+      const scale = 1 - shrink * 0.55; // shrink every trip in both axes
+      // Shrink track horizontally + each panel vertically with the same scale,
+      // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
       const baseTx = progressY > 0 ? w * (1 - 3 * trackScaleX) / 2 : baseX;
       let tx = baseTx + dx;
       if (dx > 0 && !canGoPast) tx = baseTx + dx * 0.25;
       if (dx < 0 && !canGoFuture) tx = baseTx + dx * 0.25;
       track.style.transform = `translateX(${tx}px) scaleX(${trackScaleX})`;
+      const scaleYTransform = progressY > 0 ? `scaleY(${scale})` : '';
+      if (pastSide) {
+        pastSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
+        pastSide.style.transform = scaleYTransform;
+        pastSide.style.transformOrigin = 'top center';
+      }
+      if (futureSide) {
+        futureSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
+        futureSide.style.transform = scaleYTransform;
+        futureSide.style.transformOrigin = 'top center';
+      }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
@@ -2758,9 +2771,17 @@
 
     function resetVisual(animate = true) {
       const current = currentSide();
+      const pastSide = document.getElementById('trip-side-past');
+      const futureSide = document.getElementById('trip-side-future');
       const menu = stage.querySelector('.trip-menu-layer');
       track.style.transition = animate ? `transform .32s ${ease}` : 'none';
       track.style.transform = `translateX(${-width()}px)`;
+      for (const side of [pastSide, futureSide]) {
+        if (!side) continue;
+        side.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
+        side.style.transform = '';
+        side.style.transformOrigin = '';
+      }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = '';
