@@ -2653,6 +2653,42 @@
     const currentSide = () => document.getElementById('trip-side-current');
     const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
     const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
+    let scrollMomentumRaf = 0;
+    let scrollMomentumSide = null;
+
+    function cancelMomentumScroll() {
+      if (scrollMomentumRaf) cancelAnimationFrame(scrollMomentumRaf);
+      scrollMomentumRaf = 0;
+      scrollMomentumSide = null;
+    }
+
+    function momentumScroll(side, velocityPxPerMs) {
+      cancelMomentumScroll();
+      if (!side) return;
+      let v = Math.max(-3, Math.min(3, Number(velocityPxPerMs) || 0)); // px/ms
+      if (Math.abs(v) < 0.025) return;
+      scrollMomentumSide = side;
+      let lastT = performance.now();
+      const step = (now) => {
+        if (!scrollMomentumSide || scrollMomentumSide !== side) return;
+        if (stage.dataset.dragging === '1') { cancelMomentumScroll(); return; }
+        if (!side.isConnected) { cancelMomentumScroll(); return; }
+        const dt = Math.min(32, Math.max(1, now - lastT || 16));
+        lastT = now;
+        const maxScroll = Math.max(0, side.scrollHeight - side.clientHeight);
+        const current = side.scrollTop || 0;
+        if (maxScroll <= 0 || (v > 0 && current >= maxScroll - 0.5) || (v < 0 && current <= 0.5)) {
+          cancelMomentumScroll();
+          return;
+        }
+        side.scrollTop = current + v * dt;
+        // Exponential-ish decay, ~ a soft native inertia curve.
+        v *= Math.pow(0.92, dt / 16.7);
+        if (Math.abs(v) < 0.025) { cancelMomentumScroll(); return; }
+        scrollMomentumRaf = requestAnimationFrame(step);
+      };
+      scrollMomentumRaf = requestAnimationFrame(step);
+    }
 
     function setTrack(dx, dy, animate = false) {
       track.style.transition = animate ? `transform .32s ${ease}` : 'none';
@@ -2714,6 +2750,7 @@
     }
 
     function openMenuMode() {
+      cancelMomentumScroll();
       stage.classList.add('menu-mode');
       stage.classList.add('show-menu');
       stage.classList.remove('peek-side');
@@ -2740,6 +2777,7 @@
     }
 
     function closeMenuMode(animate = true) {
+      cancelMomentumScroll();
       stage.classList.remove('menu-mode');
       document.body.classList.remove('trip-menu-open');
       resetVisual(animate);
@@ -2748,6 +2786,7 @@
     let gest = null;
 
     viewport.addEventListener('touchstart', (e) => {
+      cancelMomentumScroll(); // a new touch interrupts inertia
       if (stage.classList.contains('menu-mode')) return;
       if (!e.touches || e.touches.length !== 1) return;
       const t = e.touches[0];
@@ -2765,6 +2804,9 @@
         dy: 0,
         startScrollTop: side?.scrollTop || 0,
         startedAtTop: (side?.scrollTop || 0) <= 1,
+        lastY: e.touches[0].clientY,
+        lastT: performance.now(),
+        scrollVelocity: 0, // scrollTop px/ms
       };
     }, { passive: false });
 
@@ -2805,6 +2847,18 @@
         e.preventDefault();
         gest.dx = dx;
         gest.dy = dy;
+        const now = performance.now();
+        const lastT = Number(gest.lastT) || now;
+        const lastY = Number(gest.lastY);
+        const currentY = t.clientY;
+        const dt = Math.max(1, now - lastT);
+        if (Number.isFinite(lastY)) {
+          const fingerVelocity = (currentY - lastY) / dt; // px/ms
+          gest.scrollVelocity = -fingerVelocity; // scrollTop px/ms
+          gest.scrollVelocity = Math.max(-3, Math.min(3, gest.scrollVelocity));
+        }
+        gest.lastY = currentY;
+        gest.lastT = now;
         if (side) side.scrollTop = gest.startScrollTop - dy;
       }
     }, { passive: false });
@@ -2812,12 +2866,18 @@
     function endGestureFromTouch(t) {
       if (!gest || t.identifier !== gest.id) return;
       const { type, dx, dy } = gest;
+      const releasedAt = performance.now();
+      const scrollVelocity = releasedAt - (gest.lastT || releasedAt) <= 100 ? (gest.scrollVelocity || 0) : 0;
+      const side = currentSide();
       gest = null;
       stage.dataset.dragging = '0';
       if (!type) return;
       const w = width();
       const h = height();
-      if (type === 'scroll') return;
+      if (type === 'scroll') {
+        momentumScroll(side, scrollVelocity);
+        return;
+      }
 
       if (type === 'pull') {
         const commitX = Math.abs(dx) > w * 0.5 && dy <= h * 0.25;
@@ -2847,6 +2907,7 @@
       if (!gest) return;
       gest = null;
       stage.dataset.dragging = '0';
+      cancelMomentumScroll();
       resetVisual(true);
     }, { passive: true });
 
