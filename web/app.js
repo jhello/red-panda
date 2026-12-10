@@ -2687,8 +2687,8 @@
     function momentumScroll(side, velocityPxPerMs) {
       cancelMomentumScroll();
       if (!side) return;
-      let v = Math.max(-3, Math.min(3, Number(velocityPxPerMs) || 0)); // px/ms
-      if (Math.abs(v) < 0.025) return;
+      let v = Math.max(-4, Math.min(4, Number(velocityPxPerMs) || 0)); // px/ms
+      if (Math.abs(v) < 0.01) return;
       scrollMomentumSide = side;
       let lastT = performance.now();
       const step = (now) => {
@@ -2704,9 +2704,9 @@
           return;
         }
         side.scrollTop = current + v * dt;
-        // Exponential-ish decay, ~ a soft native inertia curve.
-        v *= Math.pow(0.92, dt / 16.7);
-        if (Math.abs(v) < 0.025) { cancelMomentumScroll(); return; }
+        // Softer exponential decay, matching native inertia on regular scroll pages.
+        v *= Math.pow(0.96, dt / 16.7);
+        if (Math.abs(v) < 0.01) { cancelMomentumScroll(); return; }
         scrollMomentumRaf = requestAnimationFrame(step);
       };
       scrollMomentumRaf = requestAnimationFrame(step);
@@ -2881,8 +2881,11 @@
         const dt = Math.max(1, now - lastT);
         if (Number.isFinite(lastY)) {
           const fingerVelocity = (currentY - lastY) / dt; // px/ms
-          gest.scrollVelocity = -fingerVelocity; // scrollTop px/ms
-          gest.scrollVelocity = Math.max(-3, Math.min(3, gest.scrollVelocity));
+          const sampledVelocity = -fingerVelocity; // scrollTop px/ms
+          const previousVelocity = Number(gest.scrollVelocity) || 0;
+          // Blend recent samples like native scrollers; don't let one jittery frame kill inertia.
+          const blended = previousVelocity ? previousVelocity * 0.55 + sampledVelocity * 0.45 : sampledVelocity;
+          gest.scrollVelocity = Math.max(-4, Math.min(4, blended));
         }
         gest.lastY = currentY;
         gest.lastT = now;
