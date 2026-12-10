@@ -37,6 +37,8 @@
     currentJourneyId: null,
     memoryJourneyId: null,
     authTab: 'login',
+    tripAnchorId: null,
+    recycleJourneys: [],
     // null = unknown, true = reachable, false = offline.
     online: null,
   };
@@ -824,9 +826,14 @@
     const query = {};
     for (const [key, value] of new URLSearchParams(queryPart)) query[key] = value;
     if (parts.length === 0) return { name: 'home', query };
+    if (parts[0] === 'trip' && parts[1]) return { name: 'trip', id: parts[1], query };
     if (parts[0] === 'journey' && parts[1]) return { name: 'journey', id: parts[1], query };
     if (parts[0] === 'settings' && parts[1]) return { name: 'settings', section: ['security','account'].includes(parts[1]) ? 'account-security' : parts[1], detail: parts.slice(2), query };
     if (parts[0] === 'memories' && parts[1]) return { name: 'memories', id: parts[1], query };
+    if (parts[0] === 'border-check') return { name: 'border-check', id: parts[1] || null, query };
+    if (parts[0] === 'share') return { name: 'share', id: parts[1] || null, query };
+    if (parts[0] === 'notes') return { name: 'notes', id: parts[1] || null, query };
+    if (parts[0] === 'recycle-bin') return { name: 'recycle-bin', query };
     return { name: parts[0], query };
   }
 
@@ -1471,6 +1478,7 @@
   // ---- rendering ----------------------------------------------------------
 
   function render({ animate = true } = {}) {
+    document.body.classList.remove('trip-menu-open');
     document.documentElement.classList.toggle('is-locale-switching', !animate);
     if (!state.ready) {
       app.innerHTML = loadingScreen();
@@ -1578,6 +1586,12 @@
       case 'home':
         renderTrip();
         break;
+      case 'trip': {
+        const j = (state.journeys || []).find(x => String(x.id) === String(route.id));
+        const mode = j ? (isJourneyOngoing(j) ? 'current' : (isJourneyFuture(j) ? 'future' : 'past')) : 'past';
+        renderTripStage({ anchorId: route.id, mode });
+        break;
+      }
       case 'new':
         renderNewJourney();
         break;
@@ -1585,7 +1599,7 @@
         renderJourneys();
         break;
       case 'journey':
-        renderJourneyDetail(route.id);
+        renderJourneyDetail(route.id, { edit: route.query.edit === '1' });
         break;
       case 'memories':
         if (route.id) renderMemoryDetail(route.id);
@@ -1602,6 +1616,18 @@
         break;
       case 'discover':
         renderDiscover();
+        break;
+      case 'border-check':
+        renderBorderCheck(route.id);
+        break;
+      case 'share':
+        renderTripShare(route.id);
+        break;
+      case 'notes':
+        renderTripNotes(route.id);
+        break;
+      case 'recycle-bin':
+        renderRecycleBin();
         break;
       case 'login':
         history.replaceState(null, '', '#/');
@@ -2105,42 +2131,67 @@
       .join(' · ');
   }
 
+  function journeyStartMs(journey) {
+    const { depart } = journeyRange(journey);
+    const t = depart ? Date.parse(depart) : NaN;
+    return Number.isFinite(t) ? t : null;
+  }
+  function journeyEndMs(journey) {
+    const { depart, ret } = journeyRange(journey);
+    const end = ret ? Date.parse(ret) : NaN;
+    if (Number.isFinite(end)) return end;
+    const start = depart ? Date.parse(depart) : NaN;
+    return Number.isFinite(start) ? start : null;
+  }
+  function isJourneyOngoing(journey, now = Date.now()) {
+    const start = journeyStartMs(journey);
+    if (start === null || start > now) return false;
+    const end = journeyEndMs(journey);
+    return end === null || now <= end;
+  }
+  function isJourneyFuture(journey, now = Date.now()) {
+    const start = journeyStartMs(journey);
+    return start !== null && start > now;
+  }
+  function isJourneyPast(journey, now = Date.now()) {
+    const start = journeyStartMs(journey);
+    if (start === null) return false;
+    const end = journeyEndMs(journey);
+    return end !== null && end < now;
+  }
+  function sortJourneysByStart(journeys) {
+    return (Array.isArray(journeys) ? journeys : []).slice().sort((a, b) => {
+      const sa = journeyStartMs(a); const sb = journeyStartMs(b);
+      if (sa === null && sb === null) return String(a.created_at||'').localeCompare(String(b.created_at||''));
+      if (sa === null) return 1;
+      if (sb === null) return -1;
+      return sa - sb;
+    });
+  }
   /**
-   * 行程页默认展示的那一段：
-   * 正在进行的 > 接下来最近的 > 最近走过的。
+   * 行程页默认展示的那一段：只展示当前正在进行的行程。
    */
   function pickTrip(journeys) {
     const list = Array.isArray(journeys) ? journeys : [];
-    if (!list.length) return { journey: null, status: '' };
     const now = Date.now();
-    const stamp = (value) => {
-      const time = value ? Date.parse(value) : NaN;
-      return Number.isFinite(time) ? time : null;
-    };
-    let ongoing = null;
-    let next = null;
-    let nextStart = Infinity;
-    let latest = null;
-    let latestStart = -Infinity;
-    for (const journey of list) {
-      const { depart, ret } = journeyRange(journey);
-      const start = stamp(depart);
-      const end = stamp(ret);
-      if (start !== null && start <= now && (end === null || now <= end)) {
-        if (!ongoing) ongoing = journey;
-      }
-      if (start !== null && start > now && start < nextStart) {
-        next = journey;
-        nextStart = start;
-      }
-      if (start !== null && start > latestStart) {
-        latest = journey;
-        latestStart = start;
-      }
-    }
+    const ongoing = list.find((j) => isJourneyOngoing(j, now)) || null;
     if (ongoing) return { journey: ongoing, status: 'ongoing' };
-    if (next) return { journey: next, status: 'upcoming' };
-    return { journey: latest || list[0], status: 'ended' };
+    return { journey: null, status: '' };
+  }
+  function tripNeighbors(journeys, anchorJourney, now = Date.now()) {
+    const sorted = sortJourneysByStart((journeys || []).filter((j) => !j.deleted_at));
+    if (!sorted.length) return { past: null, future: null, index: -1, sorted };
+    const anchorId = anchorJourney?.id != null ? String(anchorJourney.id) : null;
+    let index = anchorId ? sorted.findIndex((j) => String(j.id) === anchorId) : -1;
+    if (index < 0) {
+      // no anchor (no current trip): pick nearest future as "future", latest past as "past"
+      const futureIdx = sorted.findIndex((j) => isJourneyFuture(j, now));
+      if (futureIdx >= 0) {
+        return { past: futureIdx > 0 ? sorted[futureIdx - 1] : null, future: sorted[futureIdx], index: -1, sorted };
+      }
+      return { past: sorted[sorted.length - 1] || null, future: null, index: -1, sorted };
+    }
+    return { past: index > 0 ? sorted[index - 1] : null, future: index < sorted.length - 1 ? sorted[index + 1] : null, index, sorted };
   }
 
   function tripStatusLabel(status) {
@@ -2149,23 +2200,31 @@
     return t('trip.ended');
   }
 
-  /** 行程页顶部的大卡片：当前 / 接下来的那一段行程。 */
+  function tripStatusLabelForJourney(journey, now = Date.now()) {
+    if (!journey) return '';
+    if (isJourneyOngoing(journey, now)) return t('trip.ongoing');
+    if (isJourneyFuture(journey, now)) return t('trip.upcoming');
+    return t('trip.ended');
+  }
+
+  /** 行程页顶部的大卡片：当前行程（或空状态）。 */
   function tripHeroMarkup(trip) {
     const journey = trip?.journey;
     if (!journey) {
       return `
         <section class="trip-hero is-empty">
           <div class="home-empty">
-            <p>${t('trip.emptyTitle')}</p>
-            <p class="muted">${t('trip.emptySub')}</p>
+            <p>${esc(t('trip.emptyTitle'))}</p>
+            <p class="muted">${esc(t('trip.emptySub'))}</p>
           </div>
         </section>`;
     }
     const { depart, ret } = journeyRange(journey);
     const destinations = journeyDestinations(journey);
+    const status = trip.status || (isJourneyOngoing(journey) ? 'ongoing' : (isJourneyFuture(journey) ? 'upcoming' : 'ended'));
     return `
       <section class="trip-hero">
-        <p class="eyebrow">${esc(tripStatusLabel(trip.status))}</p>
+        <p class="eyebrow">${esc(tripStatusLabel(status))}</p>
         <h1 class="trip-title">${esc(journey.name)}</h1>
         ${destinations ? `<p class="trip-dest">${esc(destinations)}</p>` : ''}
         <div class="trip-times">
@@ -2178,10 +2237,56 @@
             <b>${esc(ret ? fmtDate(ret) : '—')}</b>
           </div>
         </div>
-        <button class="btn ghost block" data-action="trip-open" data-journey-id="${esc(journey.id)}">
-          ${t('trip.openDetail')}
-        </button>
       </section>`;
+  }
+
+  function tripActionButtonsMarkup(journey) {
+    if (!journey) return '';
+    const id = esc(journey.id);
+    return `
+      <div class="trip-actions" aria-label="${esc(t('trip.menuTitle'))}">
+        <button class="trip-action-btn" type="button" data-action="trip-edit" data-journey-id="${id}">
+          <span class="trip-action-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M4 20h4l10.2-10.2a1 1 0 0 0 0-1.4l-2.6-2.6a1 1 0 0 0-1.4 0L4 16v4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12.5 6.5l5 5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+          </span>
+          <span class="trip-action-label">${esc(t('trip.edit'))}</span>
+        </button>
+        <button class="trip-action-btn" type="button" data-action="trip-border-check" data-journey-id="${id}">
+          <span class="trip-action-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M12 3 5 6v5c0 4.4 3 7.4 7 9 4-1.6 7-4.6 7-9V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m9 12 2 2 4-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="trip-action-label">${esc(t('trip.borderCheck'))}</span>
+        </button>
+        <button class="trip-action-btn" type="button" data-action="trip-share" data-journey-id="${id}">
+          <span class="trip-action-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M12 16V4m0 0 4 4m-4-4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 15v3h14v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span class="trip-action-label">${esc(t('trip.share'))}</span>
+        </button>
+        <button class="trip-action-btn" type="button" data-action="trip-notes" data-journey-id="${id}">
+          <span class="trip-action-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M6 4h9l3 3v13H6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 4v4h4M9 12h6M9 16h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span class="trip-action-label">${esc(t('trip.notes'))}</span>
+        </button>
+      </div>`;
+  }
+
+  function tripDeleteButtonMarkup(journey) {
+    if (!journey) return '';
+    return `
+      <div class="trip-delete-wrap">
+        <button class="trip-delete-btn" type="button" id="trip-delete-btn" data-action="trip-delete-hold" data-journey-id="${esc(journey.id)}" aria-label="${esc(t('trip.delete'))}">
+          <svg class="trip-delete-progress" viewBox="0 0 44 44" aria-hidden="true">
+            <circle class="trip-delete-progress-track" cx="22" cy="22" r="20"></circle>
+            <circle class="trip-delete-progress-bar" cx="22" cy="22" r="20"></circle>
+          </svg>
+          <span class="trip-delete-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+        <span class="trip-delete-label">${esc(t('trip.delete'))}</span>
+      </div>`;
   }
 
   /** 行程页里「暂时还没有」的信息格子。 */
@@ -2246,67 +2351,505 @@
       </div>`;
   }
 
-  /** 行程页：默认页面，展示当前（或接下来）的行程与相关资料。 */
-  function renderTrip() {
-    const trip = pickTrip(state.journeys);
-    app.innerHTML = `
-      <div class="screen">
-        <main class="page trip-page has-nav">
-          <section id="trip-hero">
-            ${tripHeroMarkup(trip)}
-          </section>
-
-          <section class="card panel">
-            <h2 class="panel-title">${t('trip.infoTitle')}</h2>
-            <p class="panel-sub">${t('trip.soonHint')}</p>
-            <div class="info-grid">
-              ${soonCell(t('trip.weather'))}
-              ${soonCell(t('trip.traffic'))}
+  function tripCardMarkup(journey, { showActions = false, emptyTitleKey = 'trip.emptyTitle', emptySubKey = 'trip.emptySub' } = {}) {
+    if (!journey) {
+      return `
+        <div class="trip-stack">
+          <section class="trip-hero is-empty">
+            <div class="home-empty">
+              <p>${esc(t(emptyTitleKey))}</p>
+              <p class="muted">${esc(t(emptySubKey))}</p>
             </div>
           </section>
+        </div>`;
+    }
+    const trip = { journey, status: isJourneyOngoing(journey) ? 'ongoing' : (isJourneyFuture(journey) ? 'upcoming' : 'ended') };
+    return `
+      <div class="trip-stack">
+        ${showActions ? tripActionButtonsMarkup(journey) : ''}
+        <section id="trip-hero">
+          ${tripHeroMarkup(trip)}
+        </section>
 
-          <section class="card panel">
-            <h2 class="panel-title">${t('trip.filesTitle')}</h2>
-            <div class="info-grid">
-              ${soonCell(t('trip.ticket'))}
-              ${soonCell(t('trip.trainTicket'))}
-            </div>
-          </section>
-
-          <div id="trip-others">
-            ${otherJourneysMarkup(state.journeys, trip.journey?.id)}
+        <section class="card panel">
+          <h2 class="panel-title">${esc(t('trip.infoTitle'))}</h2>
+          <p class="panel-sub">${esc(t('trip.soonHint'))}</p>
+          <div class="info-grid">
+            ${soonCell(t('trip.weather'))}
+            ${soonCell(t('trip.traffic'))}
           </div>
+        </section>
 
+        <section class="card panel">
+          <h2 class="panel-title">${esc(t('trip.filesTitle'))}</h2>
+          <div class="info-grid">
+            ${soonCell(t('trip.ticket'))}
+            ${soonCell(t('trip.trainTicket'))}
+          </div>
+        </section>
+
+        ${showActions ? tripDeleteButtonMarkup(journey) : ''}
+      </div>`;
+  }
+
+  function tripMenuMarkup(showMenu) {
+    if (!showMenu) return `<div class="trip-menu-layer" aria-hidden="true"></div>`;
+    return `
+      <div class="trip-menu-layer">
+        <div class="trip-menu-inner">
+          <p class="trip-menu-title">${esc(t('trip.menuTitle'))}</p>
+          <div class="trip-menu-grid">
+            <button class="trip-menu-btn" type="button" data-action="all-journeys">
+              <span class="trip-menu-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <span class="trip-menu-label">${esc(t('trip.allJourneys'))}</span>
+            </button>
+            <button class="trip-menu-btn" type="button" data-action="recycle-bin">
+              <span class="trip-menu-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="trip-menu-label">${esc(t('trip.recycleBin'))}</span>
+            </button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function tripPeekMarkup(journey) {
+    const name = journey?.name ? esc(journey.name) : esc(t('trip.currentTrip'));
+    return `
+      <div class="trip-peek" id="trip-peek">
+        <button class="trip-peek-card" type="button" id="trip-peek-card" aria-label="${esc(t('trip.currentTrip'))}">
+          <span class="trip-peek-handle" aria-hidden="true"></span>
+          <span class="trip-peek-title">${name}</span>
+        </button>
+      </div>`;
+  }
+
+  function tripNeighborMarkup(journey, side) {
+    if (!journey) {
+      const msg = side === 'past' ? t('trip.noEarlier') : t('trip.noLater');
+      return `<div class="trip-neighbor trip-neighbor-empty"><p>${esc(msg)}</p></div>`;
+    }
+    return `<div class="trip-neighbor" data-neighbor-id="${esc(journey.id)}">${tripCardMarkup(journey, { showActions: false })}</div>`;
+  }
+
+  /** 行程页：默认页面，展示当前正在进行的行程。 */
+  function renderTrip() {
+    renderTripStage({ anchorId: state.tripAnchorId || null, mode: 'current' });
+  }
+
+  function renderTripStage({ anchorId = null, mode = 'current' } = {}) {
+    const journeys = (state.journeys || []).filter((j) => !j.deleted_at);
+    const now = Date.now();
+    let anchor = null;
+    if (anchorId) anchor = journeys.find((j) => String(j.id) === String(anchorId)) || null;
+    if (!anchor && mode === 'current') {
+      anchor = pickTrip(journeys).journey;
+    }
+    // For past/future mode, anchorId is required; if missing fall back to current.
+    if (!anchor && mode !== 'current') {
+      anchor = pickTrip(journeys).journey;
+      mode = 'current';
+    }
+
+    const isCurrent = mode === 'current' && (!anchor || isJourneyOngoing(anchor, now));
+    const neighbors = tripNeighbors(journeys, anchor, now);
+    // When showing "current" but there is no ongoing trip, anchor is null.
+    // neighbors based on null anchor gives nearest future/past around "now".
+    const displayAnchor = anchor;
+    const past = neighbors.past;
+    const future = neighbors.future;
+    const showMenu = isCurrent; // menu only meaningful for current context; for past/future top reveals empty
+    const title = displayAnchor ? (isCurrent ? t('trip.currentTrip') : tripStatusLabelForJourney(displayAnchor, now)) : t('trip.currentTrip');
+
+    app.innerHTML = `
+      <div class="screen trip-screen">
+        <main class="page trip-page has-nav" id="trip-page">
+          <div class="trip-stage" id="trip-stage" data-mode="${esc(mode)}" data-anchor-id="${esc(displayAnchor?.id ?? '')}">
+            ${tripMenuMarkup(showMenu)}
+            <div class="trip-stage-viewport" id="trip-viewport">
+              <div class="trip-stage-track" id="trip-track">
+                <div class="trip-side trip-side-past" id="trip-side-past">
+                  ${tripNeighborMarkup(past, 'past')}
+                </div>
+                <div class="trip-side trip-side-current" id="trip-side-current">
+                  ${tripCardMarkup(displayAnchor, { showActions: true, emptyTitleKey: 'trip.emptyTitle', emptySubKey: 'trip.emptySub' })}
+                </div>
+                <div class="trip-side trip-side-future" id="trip-side-future">
+                  ${tripNeighborMarkup(future, 'future')}
+                </div>
+              </div>
+            </div>
+            ${tripPeekMarkup(displayAnchor)}
+          </div>
         </main>
       </div>`;
 
-    const hero = document.getElementById('trip-hero');
-    const others = document.getElementById('trip-others');
-    const paint = (journeys) => {
-      const next = pickTrip(journeys);
-      if (hero) hero.innerHTML = tripHeroMarkup(next);
-      if (others) {
-        others.innerHTML = otherJourneysMarkup(journeys, next.journey?.id);
-        bindJourneyCards(others);
-      }
-    };
-    bindJourneyCards(others);
+    bindJourneyCards(app);
+    bindTripDeleteHold(displayAnchor);
+    bindTripStageGesture({ anchor: displayAnchor, past, future, mode, isCurrent });
 
+    // refresh from storage
     api('/api/journeys')
-      .then(({ journeys }) => {
-        state.journeys = journeys;
-        paint(journeys);
+      .then(({ journeys: fresh }) => {
+        state.journeys = fresh;
+        // Only repaint if still on trip route and same anchor context
+        const route = parseRoute();
+        if (route.name !== 'home' && route.name !== 'trip') return;
+        if (route.name === 'trip' && String(route.id || '') !== String(displayAnchor?.id || '')) return;
+        if (route.name === 'home' && mode !== 'current') return;
+        // Avoid disruptive rerender during gesture; just update if not interacting.
+        const stage = document.getElementById('trip-stage');
+        if (stage && stage.dataset.dragging === '1') return;
+        // re-render to reflect updates
+        const currentAnchorId = stage?.dataset.anchorId || null;
+        if (String(currentAnchorId || '') !== String(displayAnchor?.id || '')) return;
+        // lightweight repaint: rerender stage
+        renderTripStage({ anchorId: displayAnchor?.id || null, mode });
       })
-      .catch(() => {
-        paint(state.journeys);
-      });
+      .catch(() => {});
   }
+
 
   /** 行程卡片点开详情。 */
   function bindJourneyCards(root) {
     root?.querySelectorAll('[data-journey-id]').forEach((card) => {
       card.addEventListener('click', () => navigate(`#/journey/${card.dataset.journeyId}`));
     });
+  }
+
+  function bindTripDeleteHold(journey) {
+    const btn = document.getElementById('trip-delete-btn');
+    if (!btn || !journey) return;
+    const bar = btn.querySelector('.trip-delete-progress-bar');
+    const circumference = 2 * Math.PI * 20;
+    if (bar) {
+      bar.style.strokeDasharray = String(circumference);
+      bar.style.strokeDashoffset = String(circumference);
+    }
+    let timer = null;
+    let raf = null;
+    let start = 0;
+    const duration = 1200;
+    let holding = false;
+
+    const setProgress = (p) => {
+      if (!bar) return;
+      const clamped = Math.max(0, Math.min(1, p));
+      bar.style.strokeDashoffset = String(circumference * (1 - clamped));
+    };
+    const cleanup = () => {
+      holding = false;
+      btn.classList.remove('is-holding');
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (raf) { cancelAnimationFrame(raf); raf = null; }
+      setProgress(0);
+    };
+    const finish = async () => {
+      if (!holding) return;
+      holding = false;
+      btn.classList.add('is-holding');
+      setProgress(1);
+      if (raf) { cancelAnimationFrame(raf); raf = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      try {
+        await api(`/api/journeys/${journey.id}`, { method: 'DELETE' });
+        state.journeys = (state.journeys || []).map((j) => String(j.id) === String(journey.id) ? { ...j, deleted_at: new Date().toISOString() } : j);
+        toast(t('trip.deletedToast'));
+        renderTripStage({ anchorId: null, mode: 'current' });
+      } catch (error) {
+        toast(error.message, 'error');
+        cleanup();
+      }
+    };
+    const tick = () => {
+      if (!holding) return;
+      const p = (performance.now() - start) / duration;
+      setProgress(p);
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    const onDown = (e) => {
+      if (holding) return;
+      e.preventDefault();
+      holding = true;
+      start = performance.now();
+      btn.classList.add('is-holding');
+      setProgress(0);
+      tick();
+      timer = setTimeout(finish, duration);
+      if (btn.setPointerCapture && e.pointerId != null) {
+        try { btn.setPointerCapture(e.pointerId); } catch {}
+      }
+    };
+    const onUp = (e) => {
+      if (!holding) return;
+      e.preventDefault();
+      cleanup();
+    };
+    btn.addEventListener('pointerdown', onDown);
+    btn.addEventListener('pointerup', onUp);
+    btn.addEventListener('pointerleave', onUp);
+    btn.addEventListener('pointercancel', onUp);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    // prevent click action default
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+  }
+
+  function bindTripStageGesture({ anchor, past, future, mode, isCurrent }) {
+    const stage = document.getElementById('trip-stage');
+    const viewport = document.getElementById('trip-viewport');
+    const track = document.getElementById('trip-track');
+    const peek = document.getElementById('trip-peek-card');
+    if (!stage || !viewport || !track) return;
+
+    const stateGest = {
+      dragging: false,
+      startX: 0,
+      startY: 0,
+      dx: 0,
+      dy: 0,
+      axis: null, // 'x' | 'y'
+      modeMenu: false,
+      source: null,
+      pointerId: null,
+    };
+
+    const width = () => viewport.clientWidth || window.innerWidth || 1;
+    const height = () => viewport.clientHeight || window.innerHeight || 1;
+    const canGoPast = Boolean(past);
+    const canGoFuture = Boolean(future);
+
+    function setTrack(dx, dy, animate = false) {
+      track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
+      const baseX = -width();
+      // horizontal move: dx negative means reveal future (move track left), dx positive reveals past
+      let tx = baseX + dx;
+      // clamp if no neighbor
+      if (dx > 0 && !canGoPast) tx = baseX + dx * 0.25;
+      if (dx < 0 && !canGoFuture) tx = baseX + dx * 0.25;
+      // vertical: move current panel down by dy (positive) and shrink
+      const current = document.getElementById('trip-side-current');
+      const menu = stage.querySelector('.trip-menu-layer');
+      const progressY = Math.max(0, dy);
+      const shrink = Math.min(progressY / (height() * 0.9), 1);
+      const scale = 1 - shrink * 0.12;
+      const ty = progressY;
+      track.style.transform = `translateX(${tx}px)`;
+      if (current) {
+        current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
+        current.style.transform = `translateY(${ty}px) scale(${scale})`;
+        current.style.transformOrigin = 'top center';
+        current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
+        current.style.boxShadow = shrink > 0.02 ? '0 10px 30px rgba(0,0,0,0.10)' : '';
+        current.style.background = shrink > 0.02 ? 'var(--paper)' : '';
+      }
+      if (menu && isCurrent) {
+        const menuP = Math.min(1, progressY / (height() * 0.25));
+        menu.style.opacity = String(menuP);
+        menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
+      }
+      // show side peeks
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) stage.classList.add('peek-side');
+      else stage.classList.remove('peek-side');
+    }
+
+    function resetVisual(animate = true) {
+      const current = document.getElementById('trip-side-current');
+      const menu = stage.querySelector('.trip-menu-layer');
+      track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
+      track.style.transform = `translateX(${-width()}px)`;
+      if (current) {
+        current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
+        current.style.transform = '';
+        current.style.borderRadius = '';
+        current.style.boxShadow = '';
+        current.style.background = '';
+      }
+      if (menu) {
+        menu.style.opacity = '';
+        menu.style.transform = '';
+      }
+      stage.classList.remove('peek-side');
+    }
+
+    function openMenuMode() {
+      stage.classList.add('menu-mode');
+      stage.classList.remove('peek-side');
+      document.body.classList.add('trip-menu-open');
+      // position current card off below peek
+      const current = document.getElementById('trip-side-current');
+      track.style.transition = 'none';
+      track.style.transform = `translateX(${-width()}px)`;
+      if (current) {
+        current.style.transition = 'none';
+        current.style.transform = `translateY(${height()}px) scale(0.92)`;
+        current.style.borderRadius = '24px';
+      }
+      const menu = stage.querySelector('.trip-menu-layer');
+      if (menu) { menu.style.opacity = '1'; menu.style.transform = 'translateY(0) scale(1)'; }
+    }
+
+    function closeMenuMode(animate = true) {
+      stage.classList.remove('menu-mode');
+      document.body.classList.remove('trip-menu-open');
+      resetVisual(animate);
+    }
+
+    // If stage was re-rendered while in menu mode, preserve state on element
+    if (stage.dataset.menuOpen === '1') openMenuMode();
+
+    function currentSide() { return document.getElementById('trip-side-current'); }
+
+    function onDown(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('button, a, input, textarea, select, .trip-delete-btn')) return;
+      if (stage.classList.contains('menu-mode')) return; // peek handles its own
+      stateGest.dragging = true;
+      stateGest.startX = e.clientX;
+      stateGest.startY = e.clientY;
+      stateGest.dx = 0;
+      stateGest.dy = 0;
+      stateGest.axis = null;
+      stateGest.pointerId = e.pointerId;
+      stateGest.startedAtTop = (currentSide()?.scrollTop || 0) <= 0;
+      stage.dataset.dragging = '1';
+      track.style.transition = 'none';
+      const current = currentSide();
+      if (current) current.style.transition = 'none';
+      try { viewport.setPointerCapture(e.pointerId); } catch {}
+    }
+
+    function onMove(e) {
+      if (!stateGest.dragging) return;
+      const dx = e.clientX - stateGest.startX;
+      const dy = e.clientY - stateGest.startY;
+      if (!stateGest.axis) {
+        const adx = Math.abs(dx), ady = Math.abs(dy);
+        if (adx < 6 && ady < 6) return;
+        // determine axis
+        if (adx > ady * 1.2) {
+          stateGest.axis = 'x';
+        } else if (ady > adx * 1.2 && dy > 0 && stateGest.startedAtTop) {
+          stateGest.axis = 'y';
+        } else if (ady > adx * 1.2 && dy > 0 && !stateGest.startedAtTop) {
+          // normal scroll down; release gesture
+          stateGest.dragging = false;
+          stage.dataset.dragging = '0';
+          return;
+        } else {
+          // upward or ambiguous: let native scroll handle
+          stateGest.dragging = false;
+          stage.dataset.dragging = '0';
+          return;
+        }
+      }
+      stateGest.dx = stateGest.axis === 'x' ? dx : 0;
+      stateGest.dy = stateGest.axis === 'y' ? Math.max(0, dy) : 0;
+      e.preventDefault();
+      setTrack(stateGest.dx, stateGest.dy, false);
+    }
+
+    function onUp() {
+      if (!stateGest.dragging) return;
+      stateGest.dragging = false;
+      stage.dataset.dragging = '0';
+      const dx = stateGest.dx;
+      const dy = stateGest.dy;
+      const axis = stateGest.axis;
+      const w = width();
+      const h = height();
+      const commitX = Math.abs(dx) > w * 0.25;
+      const commitY = dy > h * 0.25;
+
+      if (axis === 'x' && commitX) {
+        if (dx > 0 && canGoPast) {
+          // animate to past
+          setTrack(w, 0, true);
+          setTimeout(() => {
+            state.tripAnchorId = String(past.id);
+            renderTripStage({ anchorId: past.id, mode: 'past' });
+          }, 280);
+          return;
+        }
+        if (dx < 0 && canGoFuture) {
+          setTrack(-w, 0, true);
+          setTimeout(() => {
+            state.tripAnchorId = String(future.id);
+            renderTripStage({ anchorId: future.id, mode: 'future' });
+          }, 280);
+          return;
+        }
+      }
+
+      if (axis === 'y' && isCurrent) {
+        if (commitY && Math.abs(dx) <= w * 0.5) {
+          openMenuMode();
+          return;
+        }
+      }
+
+      // For past/future, pulling down only snaps back (no menu)
+      resetVisual(true);
+    }
+
+    viewport.addEventListener('pointerdown', onDown);
+    viewport.addEventListener('pointermove', onMove);
+    viewport.addEventListener('pointerup', onUp);
+    viewport.addEventListener('pointercancel', onUp);
+
+    // Peek drag (menu mode): pull up to restore
+    if (peek) {
+      let pDrag = null;
+      peek.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        pDrag = { startY: e.clientY, dy: 0, pointerId: e.pointerId };
+        peek.setPointerCapture?.(e.pointerId);
+        peek.style.transition = 'none';
+      });
+      peek.addEventListener('pointermove', (e) => {
+        if (!pDrag) return;
+        const dy = e.clientY - pDrag.startY;
+        pDrag.dy = dy;
+        // allow dragging up (negative) to reveal current; small down resistance
+        const translate = dy < 0 ? dy : dy * 0.25;
+        peek.style.transform = `translateY(${translate}px)`;
+        // also preview current card coming up
+        const current = document.getElementById('trip-side-current');
+        if (current && dy < 0) {
+          const h = height();
+          const p = Math.min(1, Math.abs(dy) / (h * 0.5));
+          current.style.transition = 'none';
+          current.style.transform = `translateY(${h * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
+          current.style.opacity = String(0.2 + 0.8 * p);
+        }
+      });
+      const endPeek = () => {
+        if (!pDrag) return;
+        const dy = pDrag.dy;
+        pDrag = null;
+        peek.style.transition = '';
+        peek.style.transform = '';
+        const h = height();
+        if (dy < -(h * 0.25)) {
+          closeMenuMode(true);
+        } else {
+          // snap back to menu
+          const current = document.getElementById('trip-side-current');
+          if (current) {
+            current.style.transition = 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)';
+            current.style.transform = `translateY(${h}px) scale(0.92)`;
+            current.style.opacity = '';
+          }
+        }
+      };
+      peek.addEventListener('pointerup', endPeek);
+      peek.addEventListener('pointercancel', endPeek);
+    }
+
+    // reset on rerender baseline
+    resetVisual(false);
   }
 
   // ---- 加号：草稿标签与手势 ------------------------------------------------
@@ -4483,6 +5026,135 @@
       </div>`;
   }
 
+  async function loadJourneyById(id) {
+    if (!id) return null;
+    try {
+      const { journey } = await api(`/api/journeys/${id}`);
+      return journey || null;
+    } catch {
+      return (state.journeys || []).find((j) => String(j.id) === String(id)) || null;
+    }
+  }
+
+  async function renderBorderCheck(id) {
+    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    app.innerHTML = `
+      <div class="screen">
+        ${topbar({ title: t('trip.borderCheckTitle'), back: true })}
+        <main class="page simple-page">
+          <p class="page-sub">${esc(t('trip.borderCheckSub'))}</p>
+          ${journey ? `
+          <section class="simple-card">
+            <div class="simple-kv">
+              <div class="simple-kv-row"><span>${esc(t('trip.borderCheckName'))}</span><b>${esc(journey.name || '')}</b></div>
+              <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDestination'))}</span><b>${esc(journeyDestinations(journey) || '—')}</b></div>
+              <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDates'))}</span><b>${esc(fmtDate(journeyRange(journey).depart))} – ${esc(journeyRange(journey).ret ? fmtDate(journeyRange(journey).ret) : '—')}</b></div>
+            </div>
+          </section>
+          <section class="simple-card">
+            <h2>${esc(t('trip.borderCheckDocs'))}</h2>
+            <p>${esc(t('trip.borderCheckDocsHint'))}</p>
+          </section>
+          ` : `
+          <section class="simple-card">
+            <p>${esc(t('trip.borderCheckNoTrip'))}</p>
+          </section>`}
+        </main>
+      </div>`;
+  }
+
+  async function renderTripShare(id) {
+    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    app.innerHTML = `
+      <div class="screen">
+        ${topbar({ title: t('trip.shareTitle'), back: true })}
+        <main class="page simple-page">
+          <section class="simple-card">
+            <h2>${esc(journey?.name || t('trip.shareTitle'))}</h2>
+            <p>${esc(t('trip.shareSub'))}</p>
+          </section>
+          ${journey ? `<section class="simple-card"><div class="simple-kv">
+            <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDestination'))}</span><b>${esc(journeyDestinations(journey) || '—')}</b></div>
+            <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDates'))}</span><b>${esc(fmtDate(journeyRange(journey).depart))} – ${esc(journeyRange(journey).ret ? fmtDate(journeyRange(journey).ret) : '—')}</b></div>
+          </div></section>` : ''}
+        </main>
+      </div>`;
+  }
+
+  async function renderTripNotes(id) {
+    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    const key = journey ? `trip-notes:${journey.id}` : 'trip-notes:none';
+    const saved = localStorage.getItem(key) || journey?.description || '';
+    app.innerHTML = `
+      <div class="screen">
+        ${topbar({ title: t('trip.notesTitle'), back: true })}
+        <main class="page simple-page">
+          <p class="page-sub">${esc(journey?.name || t('trip.notesSub'))}</p>
+          <section class="simple-card">
+            <textarea class="notes-textarea" id="trip-notes-text" placeholder="${esc(t('trip.notesPlaceholder'))}">${esc(saved)}</textarea>
+            <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+              <button class="btn primary" type="button" id="trip-notes-save"${journey ? '' : ' disabled'}>${esc(t('trip.saveNotes'))}</button>
+            </div>
+          </section>
+        </main>
+      </div>`;
+    document.getElementById('trip-notes-save')?.addEventListener('click', async () => {
+      if (!journey) return;
+      const val = document.getElementById('trip-notes-text')?.value || '';
+      localStorage.setItem(key, val);
+      try {
+        await api(`/api/journeys/${journey.id}`, { method: 'PUT', body: { name: journey.name, description: val, plan: journey.plan || null } });
+        journey.description = val;
+        toast(t('trip.notesSaved'));
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  }
+
+  async function renderRecycleBin() {
+    app.innerHTML = `
+      <div class="screen">
+        ${topbar({ title: t('trip.recycleBin'), back: true })}
+        <main class="page">
+          <h1 class="page-title">${esc(t('trip.recycleBin'))}</h1>
+          <div class="journey-list" id="recycle-list">
+            <div class="skeleton-card"></div>
+          </div>
+        </main>
+      </div>`;
+    try {
+      const { journeys } = await api('/api/journeys?deletedOnly=1');
+      state.recycleJourneys = journeys;
+      const list = document.getElementById('recycle-list');
+      if (!list) return;
+      if (!journeys.length) {
+        list.innerHTML = `
+          <div class="empty">
+            <span class="empty-mark">♻</span>
+            <p>${esc(t('trip.recycleEmpty'))}</p>
+            <p class="muted">${esc(t('trip.recycleEmptySub'))}</p>
+          </div>`;
+        return;
+      }
+      list.innerHTML = journeys.map((j) => `
+        <div class="journey-card" style="cursor:default;">
+          <span class="journey-top">
+            <span class="journey-name">${esc(j.name)}</span>
+            <span class="journey-date">${esc(fmtDay(j.deleted_at || j.updated_at))}</span>
+          </span>
+          <span class="journey-excerpt">${esc(journeyDestinations(j) || t('journeys.noDesc'))}</span>
+          <div style="display:flex;gap:10px;margin-top:12px;">
+            <button class="btn ghost" type="button" data-action="recycle-restore" data-journey-id="${esc(j.id)}">${esc(t('trip.restore'))}</button>
+            <button class="btn danger" type="button" data-action="recycle-delete-forever" data-journey-id="${esc(j.id)}">${esc(t('trip.deleteForever'))}</button>
+          </div>
+        </div>`).join('');
+    } catch (error) {
+      const list = document.getElementById('recycle-list');
+      if (list) list.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
+    }
+  }
+
   function renderJourneys() {
     app.innerHTML = `
       <div class="screen">
@@ -4874,7 +5546,7 @@
     });
   }
 
-  function renderJourneyDetail(id) {
+  function renderJourneyDetail(id, { edit = false } = {}) {
     state.currentJourneyId = id;
     app.innerHTML = `
       <div class="screen">
@@ -4887,7 +5559,8 @@
     api(`/api/journeys/${id}`)
       .then(({ journey }) => {
         state.currentJourney = journey;
-        renderJourneyView(journey);
+        if (edit) renderJourneyEdit(journey);
+        else renderJourneyView(journey);
       })
       .catch((error) => {
         app.innerHTML = `
@@ -7024,9 +7697,60 @@
         if (id) navigate(`#/journey/${id}`);
         break;
       }
-      case 'all-journeys':
-        navigate('#/journeys');
+      case 'trip-edit': {
+        const id = target.dataset.journeyId;
+        if (id) navigate(`#/journey/${id}?edit=1`);
         break;
+      }
+      case 'trip-border-check': {
+        const id = target.dataset.journeyId;
+        navigate(id ? `#/border-check/${id}` : '#/border-check');
+        break;
+      }
+      case 'trip-share': {
+        const id = target.dataset.journeyId;
+        navigate(id ? `#/share/${id}` : '#/share');
+        break;
+      }
+      case 'trip-notes': {
+        const id = target.dataset.journeyId;
+        navigate(id ? `#/notes/${id}` : '#/notes');
+        break;
+      }
+      case 'trip-delete-hold':
+        // handled by pointer hold binding
+        break;
+      case 'recycle-bin':
+        if (draftOverlayOpen) leaveOverlayTo('#/recycle-bin');
+        else navigate('#/recycle-bin');
+        break;
+      case 'recycle-restore': {
+        const id = target.dataset.journeyId;
+        if (!id) break;
+        (async () => {
+          try {
+            await api(`/api/journeys/${id}`, { method: 'PUT', body: { __restore: true } });
+            toast(t('trip.restoredToast'));
+            renderRecycleBin();
+          } catch (error) { toast(error.message, 'error'); }
+        })();
+        break;
+      }
+      case 'recycle-delete-forever': {
+        const id = target.dataset.journeyId;
+        const j = (state.recycleJourneys || []).find(x=>String(x.id)===String(id));
+        const name = j?.name || '';
+        showInlineConfirm(() => t('trip.deleteForeverConfirm', { name }), async () => {
+          try {
+            await api(`/api/journeys/${id}?force=1`, { method: 'DELETE' });
+            state.recycleJourneys = (state.recycleJourneys || []).filter(x=>String(x.id)!==String(id));
+            state.journeys = (state.journeys || []).filter(x=>String(x.id)!==String(id));
+            toast(t('trip.deletedForeverToast'));
+            renderRecycleBin();
+          } catch (error) { toast(error.message, 'error'); }
+        });
+        break;
+      }
       case 'memory-save':
         saveMemory();
         break;

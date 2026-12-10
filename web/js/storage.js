@@ -287,9 +287,11 @@
       const body = options.body || {};
 
       if (p === '/api/journeys' && method === 'GET') {
-        const journeys = (await storeAll('journeys')).sort((a, b) =>
-          String(a.depart_time).localeCompare(String(b.depart_time)),
-        );
+        const includeDeleted = url.searchParams.get('deleted') === '1';
+        const onlyDeleted = url.searchParams.get('deletedOnly') === '1';
+        let journeys = await storeAll('journeys');
+        journeys = journeys.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted ? true : !j.deleted_at));
+        journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
         return { journeys };
       }
       if (p === '/api/journeys' && method === 'POST') {
@@ -309,30 +311,49 @@
         }
         if (method === 'PUT') {
           if (!journey) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+          if (body && body.__restore && !body.name) {
+            const restored = { ...journey };
+            delete restored.deleted_at;
+            restored.updated_at = new Date().toISOString();
+            await storePut('journeys', restored);
+            return { journey: restored };
+          }
           const updated = buildLocalJourney(body, journey);
+          if (body && body.__restore) delete updated.deleted_at;
+          if (body && body.deleted_at === null) delete updated.deleted_at;
           await storePut('journeys', updated);
           return { journey: updated };
         }
         if (method === 'DELETE') {
-          for (const memory of await storeAll('memories')) {
-            if (String(memory.journeyId) !== id) continue;
-            for (const item of memory.media || []) revokeMediaObjectUrl(item.id);
-            await storeDelete('memories', memory.id);
+          const force = url.searchParams.get('force') === '1';
+          if (force || journey?.deleted_at) {
+            for (const memory of await storeAll('memories')) {
+              if (String(memory.journeyId) !== id) continue;
+              for (const item of memory.media || []) revokeMediaObjectUrl(item.id);
+              await storeDelete('memories', memory.id);
+            }
+            await storeDelete('journeys', journey?.id ?? id);
+            return {};
           }
-          await storeDelete('journeys', journey?.id ?? id);
-          return {};
+          if (!journey) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+          const updated = { ...journey, deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+          await storePut('journeys', updated);
+          return { journey: updated, deleted: true };
         }
       }
 
       if (p === '/api/memories' && method === 'GET') {
+        const journeys = await storeAll('journeys');
+        const deletedJourneyIds = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
         const all = (await storeAll('memories')).map((memory) => ({
           ...memory,
           media: (memory.media || []).map((item) => ({ ...item, url: mediaObjectUrl(item) })),
         }));
         const journeyId = url.searchParams.get('journeyId');
-        const memories = journeyId ? all.filter((item) => String(item.journeyId) === journeyId) : all;
+        const memories = journeyId ? all.filter((item) => String(item.journeyId) === journeyId) : all.filter((item) => !deletedJourneyIds.has(String(item.journeyId)));
         const counts = {};
         for (const memory of all) {
+          if (deletedJourneyIds.has(String(memory.journeyId))) continue;
           const key = String(memory.journeyId);
           counts[key] = (counts[key] || 0) + 1;
         }
@@ -341,8 +362,9 @@
       if (p === '/api/memories' && method === 'POST') {
         const journeyId = body.journeyId ?? null;
         const note = String(body.note ?? '').trim();
-        if (journeyId !== null && !(await storeAll('journeys')).some((item) => String(item.id) === String(journeyId))) {
-          throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+        if (journeyId !== null) {
+          const j = (await storeAll('journeys')).find((item) => String(item.id) === String(journeyId));
+          if (!j || j.deleted_at) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
         }
         if (!note && journeyId === null) {
           throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');

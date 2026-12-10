@@ -1854,3 +1854,301 @@ img.seal {
   }
 }
 
+
+/* ===== Trip stage (current/past/future) ===== */
+.trip-screen .trip-page {
+  padding: 0;
+  overflow: hidden;
+  height: 100dvh;
+}
+.trip-stage {
+  position: relative;
+  height: 100%;
+  min-height: 100%;
+  overflow: hidden;
+  background: var(--paper);
+  touch-action: none;
+}
+.trip-menu-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: min(42vh, 360px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: calc(var(--top-inset) + 18px) 20px 16px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-10px) scale(0.98);
+  transition: opacity .2s ease, transform .2s ease;
+  z-index: 1;
+}
+.trip-stage.show-menu .trip-menu-layer,
+.trip-stage.menu-mode .trip-menu-layer {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+.trip-menu-inner {
+  width: min(100%, 420px);
+}
+.trip-menu-title {
+  margin: 0 0 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+}
+.trip-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 10px;
+  justify-items: center;
+}
+.trip-menu-btn, .trip-action-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 64px;
+}
+.trip-menu-icon, .trip-action-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+  color: var(--ink);
+  transition: transform .16s ease, background .16s ease, box-shadow .16s ease;
+}
+.trip-menu-icon svg, .trip-action-icon svg, .trip-delete-icon svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+.trip-menu-btn:active .trip-menu-icon,
+.trip-action-btn:active .trip-action-icon {
+  transform: scale(0.96);
+}
+.trip-menu-label, .trip-action-label {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.2;
+  text-align: center;
+}
+.trip-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 2px 0 6px;
+}
+.trip-stage-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 2;
+}
+.trip-stage-track {
+  display: flex;
+  width: 300%;
+  height: 100%;
+  transform: translateX(-33.3333%);
+  will-change: transform;
+}
+.trip-side {
+  width: 33.3333%;
+  min-width: 33.3333%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: calc(var(--top-inset) + 18px) 20px calc(var(--nav-h) + var(--safe-bottom) + 24px);
+  -webkit-overflow-scrolling: touch;
+}
+.trip-side-past, .trip-side-future {
+  opacity: 0.55;
+  transform: scale(0.96);
+  transition: opacity .2s ease;
+}
+.trip-stage.peek-side .trip-side-past,
+.trip-stage.peek-side .trip-side-future {
+  opacity: 0.9;
+}
+.trip-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+.trip-neighbor-empty {
+  min-height: 60vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--muted);
+  padding: 24px;
+}
+.trip-neighbor-empty p { margin: 0; font-size: 15px; line-height: 1.7; }
+
+/* delete hold button */
+.trip-delete-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 8px;
+  padding-bottom: 10px;
+}
+.trip-delete-btn {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--card);
+  color: #b54a3c;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  transition: transform .18s ease, width .18s ease, height .18s ease, background .18s ease;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+.trip-delete-btn.is-holding {
+  transform: scale(1.18);
+  background: #fff7f6;
+}
+.trip-delete-icon { position: relative; z-index: 2; display: grid; place-items: center; }
+.trip-delete-progress {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  transform: rotate(-90deg);
+  z-index: 1;
+}
+.trip-delete-progress-track {
+  fill: none;
+  stroke: rgba(181, 74, 60, 0.12);
+  stroke-width: 2.5;
+}
+.trip-delete-progress-bar {
+  fill: none;
+  stroke: #d05a4a;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 125.664;
+  stroke-dashoffset: 125.664;
+  transition: stroke-dashoffset .06s linear;
+}
+.trip-delete-btn:not(.is-holding) .trip-delete-progress-bar {
+  transition: stroke-dashoffset .18s ease;
+}
+.trip-delete-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* peek card (menu mode) */
+.trip-peek {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--safe-bottom) + 10px);
+  z-index: 5;
+  display: none;
+  pointer-events: none;
+}
+.trip-stage.menu-mode .trip-peek {
+  display: block;
+  pointer-events: auto;
+}
+.trip-stage.menu-mode .trip-stage-viewport {
+  opacity: 0;
+  pointer-events: none;
+}
+.trip-peek-card {
+  width: 100%;
+  appearance: none;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  background: var(--glass-card-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-radius: 24px 24px 16px 16px;
+  padding: 10px 18px calc(18px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  cursor: grab;
+  color: var(--ink);
+}
+.trip-peek-handle {
+  width: 42px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+.trip-peek-title {
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+/* menu mode hides nav bar */
+body.trip-menu-open .app-nav {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(20px);
+}
+.app-nav {
+  transition: opacity .2s ease, transform .2s ease;
+}
+
+/* generic simple page for border/notes/share */
+.simple-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.simple-card {
+  padding: 20px;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.simple-card h2 { margin: 0 0 8px; font-size: 16px; font-family: var(--serif); }
+.simple-card p { margin: 0; color: var(--ink-soft); line-height: 1.7; }
+.simple-kv { display: grid; gap: 10px; }
+.simple-kv-row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.simple-kv-row:last-child { border-bottom: 0; }
+.simple-kv-row span { color: var(--muted); font-size: 13px; }
+.simple-kv-row b { font-size: 14px; text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+.notes-textarea {
+  width: 100%;
+  min-height: 180px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-input);
+  color: var(--ink);
+  padding: 14px;
+  font: inherit;
+  line-height: 1.7;
+  resize: vertical;
+}
