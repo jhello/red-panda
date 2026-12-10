@@ -2417,7 +2417,6 @@
     return `
       <div class="trip-menu-layer">
         <div class="trip-menu-inner">
-          <p class="trip-menu-title">${esc(t('trip.menuTitle'))}</p>
           <div class="trip-menu-grid">
             <button class="trip-menu-btn" type="button" data-action="all-journeys">
               <span class="trip-menu-icon" aria-hidden="true">
