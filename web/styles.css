@@ -1974,7 +1974,7 @@ img.seal {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: calc(var(--top-inset) + 18px) 20px calc(var(--nav-h-expanded, var(--nav-h)) + var(--safe-bottom) + 24px);
+  padding: calc(var(--top-inset) + 18px) 20px calc(var(--nav-h, 96px) + var(--safe-bottom) + 12px);
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: none;
@@ -2004,14 +2004,25 @@ img.seal {
 }
 .trip-neighbor-empty p { margin: 0; font-size: 15px; line-height: 1.7; }
 
-/* delete hold button (revealed by extra scroll past current trip bottom) */
+/* delete hold button (revealed in bottom gap by extra scroll past current trip bottom) */
 .trip-delete-reveal {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 12px);
+  z-index: 4;
+  display: flex;
+  justify-content: center;
   opacity: 0;
-  transform: translateY(18px) scale(0.94);
-  transform-origin: top center;
+  transform: scale(0.55);
+  transform-origin: bottom center;
   pointer-events: none;
   transition: opacity .28s ease, transform .32s cubic-bezier(0.22, 0.61, 0.36, 1);
   will-change: opacity, transform;
+}
+.trip-delete-reveal .trip-delete-wrap {
+  margin: 0;
+  padding-bottom: 4px;
 }
 .trip-delete-wrap {
   display: flex;

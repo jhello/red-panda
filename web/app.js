@@ -2512,10 +2512,6 @@
                 </div>
                 <div class="trip-side trip-side-current" id="trip-side-current">
                   ${tripCardMarkup(displayAnchor, { showActions: true, emptyTitleKey: 'trip.emptyTitle', emptySubKey: 'trip.emptySub' })}
-                  ${displayAnchor ? `
-                    <div class="trip-delete-reveal" id="trip-delete-reveal" aria-hidden="true">
-                      ${tripDeleteButtonMarkup(displayAnchor)}
-                    </div>` : ''}
                 </div>
                 <div class="trip-side trip-side-future" id="trip-side-future">
                   ${tripNeighborMarkup(future, 'future')}
@@ -2523,6 +2519,10 @@
               </div>
             </div>
             ${tripPeekMarkup(displayAnchor)}
+            ${displayAnchor ? `
+              <div class="trip-delete-reveal" id="trip-delete-reveal" aria-hidden="true">
+                ${tripDeleteButtonMarkup(displayAnchor)}
+              </div>` : ''}
           </div>
         </main>
       </div>`;
@@ -2671,11 +2671,16 @@
       if (!reveal) return;
       const p = Math.max(0, Math.min(1, Number(progress) || 0));
       reveal.style.opacity = String(p);
-      reveal.style.transform = `translateY(${(1 - p) * 18}px) scale(${0.94 + p * 0.06})`;
+      reveal.style.transform = `scale(${0.55 + p * 0.45})`; // delete key grows gradually
       reveal.style.pointerEvents = p > 0.02 ? 'auto' : 'none';
       reveal.classList.toggle('is-revealing', p > 0.02);
       reveal.classList.toggle('is-revealed', p >= 0.98);
       reveal.setAttribute('aria-hidden', p > 0.02 ? 'false' : 'true');
+      // Open a growing gap at current trip bottom; delete key lives in that gap.
+      const revealSpace = 104; // px reserved only while revealing
+      const side = currentSide();
+      const stack = side?.querySelector?.('.trip-stack');
+      if (stack) stack.style.transform = p > 0 ? `translateY(${-p * revealSpace}px)` : '';
     }
 
     function cancelMomentumScroll() {
@@ -2720,7 +2725,7 @@
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = 1 - shrink * 0.36; // shrink current trip in both axes
+      const scale = 1 - shrink * 0.55; // shrink current trip in both axes
       // Shrink the track horizontally symmetrically, then center current panel;
       // this reveals both adjacent trips on left/right before horizontal swiping.
       const trackScaleX = progressY > 0 ? scale : 1;
