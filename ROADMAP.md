@@ -189,3 +189,4 @@
 - 2026-12-10：菜单模式底部卡片除行程标题外新增出发 / 返回日期。使用 `fmtDay()` 只显示日期、不显示时间；无日期显示 `—`；卡片略增高并增加底部内边距（`min-height` + `padding-bottom` + `var(--safe-bottom)`），仍保持卡片底部贴住屏幕下边缘、无外边距；避免与系统退出 app 手势区域干扰。Service Worker `red-panda-shell-v58`。
 - 2026-12-10：加强行程页下拖时当前行程缩小幅度。`scale` 系数从 `.12` 提升为 `.36`，水平 `scaleX` 与垂直 `scaleY` 同步更明显；保持 `baseTx` 重新计算、左右相邻行程露出、横向拖动、菜单淡出、下拖 / 横拖 / 菜单阈值不变。Service Worker `red-panda-shell-v59`。
 - 2026-12-10：移除行程内容底部始终显示的删除行程按钮。删除按钮改为 `.trip-delete-reveal` 隐藏区；当前行程滚动到底后继续上划，按“已滚动距离 + 超出底部距离”计算，按约 `max(96px, 18vh)` 渐进显示 / 放大 / 复位；指针与 `aria-hidden` 同步；松手保留当前 reveal 状态，重新滚动 / 取消 / 重渲染重置；已 reveal 时仍可按住删除倒计时。仅 `isCurrent` 触发。Service Worker `red-panda-shell-v60`。
+- 2026-12-10：合并当前页面 / 底部卡片视觉层。底部卡片取消独立玻璃底、外阴影、全边框与 blur，改用当前行程 `var(--paper)` 背景；只保留圆角 + 上边缘线；与当前页面 `24px` 圆角、阴影过渡、缩放 / 下移、`transform-origin` 对齐；底部卡仍以 `opacity + translateY` 从页面底部衔接，已有 `.32s` 同步过渡。Service Worker `red-panda-shell-v61`。
