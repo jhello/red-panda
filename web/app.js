@@ -2726,7 +2726,7 @@
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = 1 - shrink * 0.55; // shrink every trip in both axes
+      const scale = Math.max(0.1, 1 - shrink * 1.1); // double shrink amount; keep S positive + aspect ratio
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
