@@ -1958,6 +1958,7 @@ img.seal {
   inset: 0;
   overflow: hidden;
   z-index: 2;
+  touch-action: none;
 }
 .trip-stage-track {
   display: flex;
@@ -1973,7 +1974,9 @@ img.seal {
   overflow-y: auto;
   overflow-x: hidden;
   padding: calc(var(--top-inset) + 18px) 20px calc(var(--nav-h) + var(--safe-bottom) + 24px);
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: none;
 }
 .trip-side-past, .trip-side-future {
   opacity: 0.55;
@@ -2064,12 +2067,13 @@ img.seal {
 /* peek card (menu mode) */
 .trip-peek {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: calc(var(--safe-bottom) + 10px);
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 5;
   display: none;
   pointer-events: none;
+  touch-action: none;
 }
 .trip-stage.menu-mode .trip-peek {
   display: block;
@@ -2087,8 +2091,8 @@ img.seal {
   background: var(--glass-card-strong);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border-radius: 24px 24px 16px 16px;
-  padding: 10px 18px calc(18px + env(safe-area-inset-bottom));
+  border-radius: 24px 24px 0 0;
+  padding: 10px 18px env(safe-area-inset-bottom);
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
@@ -2096,6 +2100,8 @@ img.seal {
   gap: 10px;
   cursor: grab;
   color: var(--ink);
+  margin: 0;
+  touch-action: none;
 }
 .trip-peek-handle {
   width: 42px;
@@ -2116,6 +2122,7 @@ body.trip-menu-open .app-nav {
   opacity: 0;
   pointer-events: none;
   transform: translateY(20px);
+  visibility: hidden;
 }
 .app-nav {
   transition: opacity .2s ease, transform .2s ease;

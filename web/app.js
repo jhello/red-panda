@@ -2440,7 +2440,13 @@
     renderTripStage({ anchorId: state.tripAnchorId || null, mode: 'current' });
   }
 
-  function renderTripStage({ anchorId = null, mode = 'current' } = {}) {
+  function tripStageSig(journeys, anchorId, mode) {
+    // Signature only changes when rendered trip content changes; avoid re-render on unrelated updates.
+    const list = (journeys || []).filter((j) => !j.deleted_at).map((j) => `${j.id}:${j.deleted_at || ''}:${j.depart_time || ''}:${j.return_time || ''}:${j.name || ''}:${j.description || ''}`);
+    return `${mode}|${anchorId || ''}|${list.join(',')}`;
+  }
+
+  function renderTripStage({ anchorId = null, mode = 'current', preserveScroll = false } = {}) {
     const journeys = (state.journeys || []).filter((j) => !j.deleted_at);
     const now = Date.now();
     let anchor = null;
@@ -2462,12 +2468,17 @@
     const past = neighbors.past;
     const future = neighbors.future;
     const showMenu = isCurrent; // menu only meaningful for current context; for past/future top reveals empty
-    const title = displayAnchor ? (isCurrent ? t('trip.currentTrip') : tripStatusLabelForJourney(displayAnchor, now)) : t('trip.currentTrip');
+    const sig = tripStageSig(journeys, displayAnchor?.id || null, mode);
+    const existing = document.getElementById('trip-stage');
+    if (existing && existing.dataset.sig === sig && existing.dataset.dragging !== '1') {
+      return; // no visual change
+    }
+    const prevScroll = preserveScroll ? (document.getElementById('trip-side-current')?.scrollTop || 0) : 0;
 
     app.innerHTML = `
       <div class="screen trip-screen">
         <main class="page trip-page has-nav" id="trip-page">
-          <div class="trip-stage" id="trip-stage" data-mode="${esc(mode)}" data-anchor-id="${esc(displayAnchor?.id ?? '')}">
+          <div class="trip-stage" id="trip-stage" data-mode="${esc(mode)}" data-anchor-id="${esc(displayAnchor?.id ?? '')}" data-sig="${esc(sig)}">
             ${tripMenuMarkup(showMenu)}
             <div class="trip-stage-viewport" id="trip-viewport">
               <div class="trip-stage-track" id="trip-track">
@@ -2490,26 +2501,37 @@
     bindJourneyCards(app);
     bindTripDeleteHold(displayAnchor);
     bindTripStageGesture({ anchor: displayAnchor, past, future, mode, isCurrent });
+    if (preserveScroll) {
+      const side = document.getElementById('trip-side-current');
+      if (side) side.scrollTop = prevScroll;
+    }
 
-    // refresh from storage
+    // refresh from storage (only once per render)
+    if (renderTripStage._loading) return;
+    renderTripStage._loading = true;
     api('/api/journeys')
       .then(({ journeys: fresh }) => {
-        state.journeys = fresh;
-        // Only repaint if still on trip route and same anchor context
+        renderTripStage._loading = false;
         const route = parseRoute();
         if (route.name !== 'home' && route.name !== 'trip') return;
         if (route.name === 'trip' && String(route.id || '') !== String(displayAnchor?.id || '')) return;
         if (route.name === 'home' && mode !== 'current') return;
-        // Avoid disruptive rerender during gesture; just update if not interacting.
         const stage = document.getElementById('trip-stage');
-        if (stage && stage.dataset.dragging === '1') return;
-        // re-render to reflect updates
+        if (!stage || stage.dataset.dragging === '1') return;
         const currentAnchorId = stage?.dataset.anchorId || null;
         if (String(currentAnchorId || '') !== String(displayAnchor?.id || '')) return;
-        // lightweight repaint: rerender stage
-        renderTripStage({ anchorId: displayAnchor?.id || null, mode });
+        const nextSig = tripStageSig(fresh, displayAnchor?.id || null, mode);
+        if (stage.dataset.sig === nextSig) {
+          state.journeys = fresh; // keep data fresh without rerender
+          return;
+        }
+        const scrollTop = document.getElementById('trip-side-current')?.scrollTop || 0;
+        state.journeys = fresh;
+        renderTripStage({ anchorId: displayAnchor?.id || null, mode, preserveScroll: true });
+        const side = document.getElementById('trip-side-current');
+        if (side && scrollTop) side.scrollTop = scrollTop;
       })
-      .catch(() => {});
+      .catch(() => { renderTripStage._loading = false; });
   }
 
 
@@ -2604,59 +2626,49 @@
     const peek = document.getElementById('trip-peek-card');
     if (!stage || !viewport || !track) return;
 
-    const stateGest = {
-      dragging: false,
-      startX: 0,
-      startY: 0,
-      dx: 0,
-      dy: 0,
-      axis: null, // 'x' | 'y'
-      modeMenu: false,
-      source: null,
-      pointerId: null,
-    };
-
     const width = () => viewport.clientWidth || window.innerWidth || 1;
     const height = () => viewport.clientHeight || window.innerHeight || 1;
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
+    const currentSide = () => document.getElementById('trip-side-current');
 
     function setTrack(dx, dy, animate = false) {
       track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
       const baseX = -width();
-      // horizontal move: dx negative means reveal future (move track left), dx positive reveals past
       let tx = baseX + dx;
-      // clamp if no neighbor
       if (dx > 0 && !canGoPast) tx = baseX + dx * 0.25;
       if (dx < 0 && !canGoFuture) tx = baseX + dx * 0.25;
-      // vertical: move current panel down by dy (positive) and shrink
-      const current = document.getElementById('trip-side-current');
+      const current = currentSide();
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
-      const shrink = Math.min(progressY / (height() * 0.9), 1);
+      const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
       const scale = 1 - shrink * 0.12;
-      const ty = progressY;
       track.style.transform = `translateX(${tx}px)`;
       if (current) {
         current.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1), border-radius .28s ease' : 'none';
-        current.style.transform = `translateY(${ty}px) scale(${scale})`;
+        current.style.transform = progressY > 0 ? `translateY(${progressY}px) scale(${scale})` : '';
         current.style.transformOrigin = 'top center';
         current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
         current.style.boxShadow = shrink > 0.02 ? '0 10px 30px rgba(0,0,0,0.10)' : '';
         current.style.background = shrink > 0.02 ? 'var(--paper)' : '';
+        current.style.overflowY = progressY > 0 ? 'hidden' : '';
       }
       if (menu && isCurrent) {
-        const menuP = Math.min(1, progressY / (height() * 0.25));
+        const pullP = Math.min(1, progressY / Math.max(80, height() * 0.25));
+        const horizontalP = Math.min(1, Math.abs(dx) / Math.max(1, width() * 0.5));
+        const menuP = pullP * (1 - horizontalP); // menu fades out during horizontal drag
         menu.style.opacity = String(menuP);
         menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
+        if (menuP > 0.02) stage.classList.add('show-menu');
+        else stage.classList.remove('show-menu');
       }
-      // show side peeks
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) stage.classList.add('peek-side');
+      // Side peeks only appear once we're in pull-down territory.
+      if (Math.abs(dx) > 10 && progressY > 8) stage.classList.add('peek-side');
       else stage.classList.remove('peek-side');
     }
 
     function resetVisual(animate = true) {
-      const current = document.getElementById('trip-side-current');
+      const current = currentSide();
       const menu = stage.querySelector('.trip-menu-layer');
       track.style.transition = animate ? 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)' : 'none';
       track.style.transform = `translateX(${-width()}px)`;
@@ -2666,26 +2678,27 @@
         current.style.borderRadius = '';
         current.style.boxShadow = '';
         current.style.background = '';
+        current.style.overflowY = '';
+        current.style.opacity = '';
       }
-      if (menu) {
-        menu.style.opacity = '';
-        menu.style.transform = '';
-      }
+      if (menu) { menu.style.opacity = ''; menu.style.transform = ''; }
       stage.classList.remove('peek-side');
+      stage.classList.remove('show-menu');
     }
 
     function openMenuMode() {
       stage.classList.add('menu-mode');
+      stage.classList.add('show-menu');
       stage.classList.remove('peek-side');
       document.body.classList.add('trip-menu-open');
-      // position current card off below peek
-      const current = document.getElementById('trip-side-current');
+      const current = currentSide();
       track.style.transition = 'none';
       track.style.transform = `translateX(${-width()}px)`;
       if (current) {
         current.style.transition = 'none';
         current.style.transform = `translateY(${height()}px) scale(0.92)`;
         current.style.borderRadius = '24px';
+        current.style.overflowY = 'hidden';
       }
       const menu = stage.querySelector('.trip-menu-layer');
       if (menu) { menu.style.opacity = '1'; menu.style.transform = 'translateY(0) scale(1)'; }
@@ -2697,146 +2710,141 @@
       resetVisual(animate);
     }
 
-    // If stage was re-rendered while in menu mode, preserve state on element
-    if (stage.dataset.menuOpen === '1') openMenuMode();
+    let gest = null;
 
-    function currentSide() { return document.getElementById('trip-side-current'); }
-
-    function onDown(e) {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.target.closest('button, a, input, textarea, select, .trip-delete-btn')) return;
-      if (stage.classList.contains('menu-mode')) return; // peek handles its own
-      stateGest.dragging = true;
-      stateGest.startX = e.clientX;
-      stateGest.startY = e.clientY;
-      stateGest.dx = 0;
-      stateGest.dy = 0;
-      stateGest.axis = null;
-      stateGest.pointerId = e.pointerId;
-      stateGest.captured = false;
+    viewport.addEventListener('touchstart', (e) => {
+      if (stage.classList.contains('menu-mode')) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const target = e.target;
+      if (target && target.closest && target.closest('button, a, input, textarea, select, .trip-delete-btn')) return;
       const side = currentSide();
-      stateGest.startedAtTop = (side?.scrollTop || 0) <= 0;
-      stateGest.scrollStartTop = side?.scrollTop || 0;
-      stage.dataset.dragging = '1';
-    }
+      // We emulate scroll/pull/switch ourselves (touch-action:none); stop native from also acting.
+      e.preventDefault();
+      gest = {
+        id: t.identifier,
+        type: null,
+        startX: t.clientX,
+        startY: t.clientY,
+        dx: 0,
+        dy: 0,
+        startScrollTop: side?.scrollTop || 0,
+        startedAtTop: (side?.scrollTop || 0) <= 1,
+      };
+    }, { passive: false });
 
-    function capturePointer(e) {
-      if (stateGest.captured) return;
-      stateGest.captured = true;
+    viewport.addEventListener('touchmove', (e) => {
+      if (!gest || !e.touches) return;
+      const t = Array.from(e.touches).find((tt) => tt.identifier === gest.id);
+      if (!t) return;
+      const dx = t.clientX - gest.startX;
+      const dy = t.clientY - gest.startY;
       const side = currentSide();
-      track.style.transition = 'none';
-      if (side) side.style.transition = 'none';
-      try { viewport.setPointerCapture(e.pointerId); } catch {}
-    }
+      const adx = Math.abs(dx);
+      const ady = Math.abs(dy);
 
-    function onMove(e) {
-      if (!stateGest.dragging) return;
-      const dx = e.clientX - stateGest.startX;
-      const dy = e.clientY - stateGest.startY;
-      if (!stateGest.axis) {
-        const adx = Math.abs(dx), ady = Math.abs(dy);
-        if (adx < 6 && ady < 6) return;
-        // determine axis
-        if (adx > ady * 1.2) {
-          stateGest.axis = 'x';
-          capturePointer(e);
-        } else if (ady > adx * 1.2 && dy > 0 && stateGest.startedAtTop) {
-          stateGest.axis = 'y'; // pull-down menu gesture
-          capturePointer(e);
-        } else {
-          // normal vertical content scroll (manual because touch-action:none)
-          stateGest.axis = 'scroll';
-          capturePointer(e);
+      if (!gest.type || gest.type === 'scroll') {
+        if (adx < 8 && ady < 8) return;
+        if (isCurrent && gest.startedAtTop && dy > 6) {
+          // Horizontal switching is only considered after pulling down from top.
+          gest.type = 'pull';
+          stage.dataset.dragging = '1';
+          track.style.transition = 'none';
+          if (side) side.style.transition = 'none';
+        } else if (!gest.type) {
+          gest.type = 'scroll';
+          stage.dataset.dragging = '1';
         }
       }
-      if (stateGest.axis === 'scroll') {
-        const cur = currentSide();
-        if (cur) cur.scrollTop = stateGest.scrollStartTop - dy;
+
+      if (gest.type === 'pull') {
+        // Once pulled down from top, horizontal drag switches neighbor; menu opacity fades with horizontal drag.
         e.preventDefault();
+        gest.dx = dx;
+        gest.dy = Math.max(0, dy);
+        setTrack(dx, Math.max(0, dy), false);
         return;
       }
-      if (stateGest.axis !== 'x' && stateGest.axis !== 'y') return;
-      stateGest.dx = stateGest.axis === 'x' ? dx : 0;
-      stateGest.dy = stateGest.axis === 'y' ? Math.max(0, dy) : 0;
-      e.preventDefault();
-      setTrack(stateGest.dx, stateGest.dy, false);
-    }
 
-    function onUp() {
-      if (!stateGest.dragging) return;
-      stateGest.dragging = false;
+      if (gest.type === 'scroll') {
+        e.preventDefault();
+        gest.dx = dx;
+        gest.dy = dy;
+        if (side) side.scrollTop = gest.startScrollTop - dy;
+      }
+    }, { passive: false });
+
+    function endGestureFromTouch(t) {
+      if (!gest || t.identifier !== gest.id) return;
+      const { type, dx, dy } = gest;
+      gest = null;
       stage.dataset.dragging = '0';
-      const dx = stateGest.dx;
-      const dy = stateGest.dy;
-      const axis = stateGest.axis;
+      if (!type) return;
       const w = width();
       const h = height();
-      const commitX = Math.abs(dx) > w * 0.5;
-      const commitY = dy > h * 0.25;
+      if (type === 'scroll') return;
 
-      if (axis === 'x' && commitX) {
-        if (dx > 0 && canGoPast) {
-          // animate to past
+      if (type === 'pull') {
+        const commitX = Math.abs(dx) > w * 0.5 && dy <= h * 0.25;
+        const commitY = dy > h * 0.25 && Math.abs(dx) <= w * 0.5;
+        if (commitX && dx > 0 && canGoPast) {
           setTrack(w, 0, true);
-          setTimeout(() => {
-            state.tripAnchorId = String(past.id);
-            renderTripStage({ anchorId: past.id, mode: 'past' });
-          }, 280);
+          setTimeout(() => { state.tripAnchorId = String(past.id); renderTripStage({ anchorId: past.id, mode: 'past' }); }, 280);
           return;
         }
-        if (dx < 0 && canGoFuture) {
+        if (commitX && dx < 0 && canGoFuture) {
           setTrack(-w, 0, true);
-          setTimeout(() => {
-            state.tripAnchorId = String(future.id);
-            renderTripStage({ anchorId: future.id, mode: 'future' });
-          }, 280);
+          setTimeout(() => { state.tripAnchorId = String(future.id); renderTripStage({ anchorId: future.id, mode: 'future' }); }, 280);
           return;
         }
+        if (isCurrent && commitY) { openMenuMode(); return; }
+        resetVisual(true);
       }
-
-      if (axis === 'y' && isCurrent) {
-        if (commitY && Math.abs(dx) <= w * 0.5) {
-          openMenuMode();
-          return;
-        }
-      }
-
-      // For past/future, pulling down only snaps back (no menu)
-      if (axis === 'scroll' || !axis) return;
-      resetVisual(true);
     }
 
-    viewport.addEventListener('pointerdown', onDown);
-    viewport.addEventListener('pointermove', onMove);
-    viewport.addEventListener('pointerup', onUp);
-    viewport.addEventListener('pointercancel', onUp);
+    viewport.addEventListener('touchend', (e) => {
+      if (!gest) return;
+      const t = Array.from(e.changedTouches || []).find((tt) => tt.identifier === gest.id);
+      if (!t) { gest = null; stage.dataset.dragging = '0'; return; }
+      endGestureFromTouch(t);
+    }, { passive: true });
+    viewport.addEventListener('touchcancel', () => {
+      if (!gest) return;
+      gest = null;
+      stage.dataset.dragging = '0';
+      resetVisual(true);
+    }, { passive: true });
 
-    // Peek drag (menu mode): pull up to restore
+    // Peek drag (menu mode): pull up to restore. Peek sits flush at screen bottom.
     if (peek) {
       let pDrag = null;
-      peek.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        pDrag = { startY: e.clientY, dy: 0, pointerId: e.pointerId };
-        peek.setPointerCapture?.(e.pointerId);
+      const currentTransformFor = (h, p) => `translateY(${h * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
+      peek.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        pDrag = { id: t.identifier, startY: t.clientY, dy: 0, dx: 0, startX: t.clientX };
         peek.style.transition = 'none';
-      });
-      peek.addEventListener('pointermove', (e) => {
-        if (!pDrag) return;
-        const dy = e.clientY - pDrag.startY;
+      }, { passive: true });
+      peek.addEventListener('touchmove', (e) => {
+        if (!pDrag || !e.touches) return;
+        const t = Array.from(e.touches).find((tt) => tt.identifier === pDrag.id);
+        if (!t) return;
+        const dy = t.clientY - pDrag.startY;
+        const dx = t.clientX - pDrag.startX;
         pDrag.dy = dy;
-        // allow dragging up (negative) to reveal current; small down resistance
-        const translate = dy < 0 ? dy : dy * 0.25;
+        pDrag.dx = dx;
+        e.preventDefault();
+        const translate = dy < 0 ? dy : dy * 0.2;
         peek.style.transform = `translateY(${translate}px)`;
-        // also preview current card coming up
-        const current = document.getElementById('trip-side-current');
+        const current = currentSide();
         if (current && dy < 0) {
           const h = height();
-          const p = Math.min(1, Math.abs(dy) / (h * 0.5));
+          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
           current.style.transition = 'none';
-          current.style.transform = `translateY(${h * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
+          current.style.transform = currentTransformFor(h, p);
           current.style.opacity = String(0.2 + 0.8 * p);
         }
-      });
+      }, { passive: false });
       const endPeek = () => {
         if (!pDrag) return;
         const dy = pDrag.dy;
@@ -2847,8 +2855,7 @@
         if (dy < -(h * 0.25)) {
           closeMenuMode(true);
         } else {
-          // snap back to menu
-          const current = document.getElementById('trip-side-current');
+          const current = currentSide();
           if (current) {
             current.style.transition = 'transform .28s cubic-bezier(0.22, 0.61, 0.36, 1)';
             current.style.transform = `translateY(${h}px) scale(0.92)`;
@@ -2856,52 +2863,43 @@
           }
         }
       };
-      peek.addEventListener('pointerup', endPeek);
-      peek.addEventListener('pointercancel', endPeek);
+      peek.addEventListener('touchend', endPeek, { passive: true });
+      peek.addEventListener('touchcancel', endPeek, { passive: true });
+
+      // Pointer fallback for mouse/devtools; avoid double-handling on touch.
+      let pPointer = null;
+      peek.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') return;
+        if (e.button !== 0) return;
+        pPointer = { startY: e.clientY, dy: 0, pointerId: e.pointerId };
+        try { peek.setPointerCapture(e.pointerId); } catch {}
+        peek.style.transition = 'none';
+      });
+      peek.addEventListener('pointermove', (e) => {
+        if (!pPointer || e.pointerId !== pPointer.pointerId || e.pointerType === 'touch') return;
+        const dy = e.clientY - pPointer.startY;
+        pPointer.dy = dy;
+        const translate = dy < 0 ? dy : dy * 0.2;
+        peek.style.transform = `translateY(${translate}px)`;
+      });
+      const endPeekPointer = (e) => {
+        if (!pPointer || (e && e.pointerId !== pPointer.pointerId) || e?.pointerType === 'touch') return;
+        const dy = pPointer.dy;
+        pPointer = null;
+        peek.style.transition = '';
+        peek.style.transform = '';
+        const h = height();
+        if (dy < -(h * 0.25)) closeMenuMode(true);
+        else {
+          const current = currentSide();
+          if (current) { current.style.transition = ''; current.style.transform = `translateY(${h}px) scale(0.92)`; current.style.opacity = ''; }
+        }
+      };
+      peek.addEventListener('pointerup', endPeekPointer);
+      peek.addEventListener('pointercancel', endPeekPointer);
     }
 
-    // reset on rerender baseline
     resetVisual(false);
-  }
-
-  // ---- 加号：草稿标签与手势 ------------------------------------------------
-  const CREATE_DOUBLE_TAP_MS = 300;
-  const CREATE_LONG_PRESS_MS = 500;
-
-  let draftLabelActive = false;
-  let draftLabelTimer = null;
-  let createPressTimer = null;
-  let createTapTimer = null;
-  let createLongPressed = false;
-  let createPressStart = null;
-  let lastCreateDownAt = 0;
-
-  let navCompact = false;
-  let navScrollY = 0;
-  let navScrollRaf = 0;
-  let navIgnoreScrollUntil = 0;
-  let navResizeRaf = 0;
-  let navResizeTimer = null;
-
-  /** 导航栏重建或重绘后，把「草稿 / ＋」状态同步到按钮。 */
-  function paintCreateLabel() {
-    const button = document.querySelector('.nav-create');
-    if (!button) return;
-    button.classList.toggle('is-draft', draftLabelActive);
-    button.textContent = draftLabelActive ? t('nav.drafts') : '＋';
-    button.setAttribute('aria-label', draftLabelActive ? t('nav.drafts') : t('new.title'));
-  }
-
-  /** 点加号浮出草稿列表：标签变「草稿」，一秒后恢复加号，列表继续保留。 */
-  function flashDraftLabel() {
-    if (draftLabelTimer) clearTimeout(draftLabelTimer);
-    draftLabelActive = true;
-    paintCreateLabel();
-    draftLabelTimer = setTimeout(() => {
-      draftLabelTimer = null;
-      draftLabelActive = false;
-      paintCreateLabel();
-    }, 1000);
   }
 
   /** 浮层收起或离开时立刻恢复加号。 */
