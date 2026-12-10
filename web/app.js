@@ -1407,6 +1407,7 @@
 
   const SCREEN_FADE = 28;
   let fadeScreen = null;
+  let fadeScrollSource = null;
   let screenResizeObserver = null;
 
   function activeScreen() {
@@ -1417,24 +1418,35 @@
   function syncScreenFade() {
     const screen = fadeScreen;
     if (!screen) return;
-    const overflow = Math.max(0, screen.scrollHeight - screen.clientHeight);
+    // Trip page scrolls inside current trip; apply the same edge fades to that panel.
+    const tripSide = screen.querySelector('#trip-side-current');
+    const scrollSource = tripSide || screen;
+    const fadeTarget = tripSide || screen;
+    const overflow = Math.max(0, scrollSource.scrollHeight - scrollSource.clientHeight);
     const scrollable = overflow > 2;
-    screen.classList.toggle('screen-edge-fade', scrollable);
+    if (fadeTarget !== screen) screen.classList.remove('screen-edge-fade');
+    fadeTarget.classList.toggle('screen-edge-fade', scrollable);
     if (!scrollable) {
-      screen.style.setProperty('--screen-fade-bottom', '0px');
+      fadeTarget.style.setProperty('--screen-fade-bottom', '0px');
       return;
     }
     // 顶部固定从通知栏处淡入；只有底部随滚动位置变化。
-    const bottom = Math.min(SCREEN_FADE, Math.max(0, overflow - screen.scrollTop));
-    screen.style.setProperty('--screen-fade-bottom', `${bottom}px`);
+    const bottom = Math.min(SCREEN_FADE, Math.max(0, overflow - scrollSource.scrollTop));
+    fadeTarget.style.setProperty('--screen-fade-bottom', `${bottom}px`);
   }
 
   function bindScreenFade(screen) {
     if (screen === fadeScreen) return;
-    if (fadeScreen) {
+    if (fadeScrollSource) {
+      fadeScrollSource.removeEventListener('scroll', syncScreenFade);
+      fadeScrollSource.classList.remove('screen-edge-fade');
+    } else if (fadeScreen) {
       fadeScreen.removeEventListener('scroll', syncScreenFade);
+    }
+    if (fadeScreen) {
       fadeScreen.classList.remove('screen-scroll', 'screen-edge-fade');
     }
+    fadeScrollSource = null;
     if (screenResizeObserver) {
       screenResizeObserver.disconnect();
       screenResizeObserver = null;
@@ -1443,11 +1455,19 @@
     // 登录、加载和创建旅程页有自己的布局，保持原样。
     if (!screen || screen.matches('.auth-screen, .center-screen, .plan-screen')) return;
     fadeScreen = screen;
+    const scrollSource = screen.querySelector('#trip-side-current') || screen;
+    const isTrip = Boolean(screen.querySelector('#trip-side-current'));
+    fadeScrollSource = scrollSource;
     screen.classList.add('screen-scroll');
-    screen.addEventListener('scroll', syncScreenFade, { passive: true });
+    if (isTrip) screen.classList.remove('screen-edge-fade');
+    scrollSource.addEventListener('scroll', syncScreenFade, { passive: true });
     if (typeof ResizeObserver !== 'undefined') {
       screenResizeObserver = new ResizeObserver(syncScreenFade);
       for (const child of screen.children) screenResizeObserver.observe(child);
+      if (isTrip) {
+        screenResizeObserver.observe(scrollSource);
+        for (const child of scrollSource.children) screenResizeObserver.observe(child);
+      }
     }
   }
 
