@@ -1422,12 +1422,15 @@
     const tripSide = screen.querySelector('#trip-side-current');
     const scrollSource = tripSide || screen;
     const fadeTarget = tripSide || screen;
+    const stage = screen.querySelector('#trip-stage');
+    const tripPulling = stage && (stage.dataset.pullZone || stage.classList.contains('menu-mode'));
     const overflow = Math.max(0, scrollSource.scrollHeight - scrollSource.clientHeight);
     const scrollable = overflow > 2;
     if (fadeTarget !== screen) screen.classList.remove('screen-edge-fade');
-    fadeTarget.classList.toggle('screen-edge-fade', scrollable);
-    if (!scrollable) {
+    fadeTarget.classList.toggle('screen-edge-fade', scrollable && !tripPulling);
+    if (!scrollable || tripPulling) {
       fadeTarget.style.setProperty('--screen-fade-bottom', '0px');
+      if (tripPulling) fadeTarget.style.setProperty('--screen-fade-top', '0px');
       return;
     }
     // 顶部固定从通知栏处淡入；只有底部随滚动位置变化。
@@ -2673,7 +2676,7 @@
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
     const currentSide = () => document.getElementById('trip-side-current');
-    const getPeekHeight = () => Math.max(110, Math.min(150, height() * 0.16));
+    const getPeekHeight = () => Math.max(118, Math.min(146, height() * 0.155));
     const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
     const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
     let scrollMomentumRaf = 0;
@@ -2780,7 +2783,7 @@
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = pullP > 0.02 ? `${16 + pullP * 16}px ${16 + pullP * 16}px 0 0` : '';
+        current.style.borderRadius = pullP > 0.02 ? `${20 + pullP * 12}px ${20 + pullP * 12}px 0 0` : '';
         current.style.boxShadow = pullP > 0.02 ? `0 10px 30px rgba(0,0,0,${(0.06 + pullP * 0.06).toFixed(3)})` : '';
         current.style.background = pullP > 0.02 ? 'var(--paper)' : '';
         current.style.overflowY = progressY > 0 ? 'hidden' : '';
@@ -2800,17 +2803,31 @@
           compact.style.transition = animate ? 'opacity .24s ease, transform .24s ease, max-height .24s ease' : 'none';
           compact.style.opacity = inMenuZone ? String(Math.min(1, menuP * 1.2)) : '0';
           compact.style.transform = inMenuZone ? `translateY(${(1 - Math.min(1, menuP)) * 8}px)` : 'translateY(8px)';
-          compact.style.maxHeight = inMenuZone ? '160px' : '0px';
+          compact.style.maxHeight = inMenuZone ? '150px' : '0px';
           compact.style.pointerEvents = 'none';
         }
         // Keep current card visible so its compact header can remain as the bottom peek.
         current.style.opacity = progressY > 0 ? '1' : '';
+        // During >20% pull, reduce top/bottom padding so header sits near bottom edge.
+        if (inMenuZone) {
+          current.style.paddingTop = `${Math.max(4, 12 * (1 - menuP))}px`;
+          current.style.paddingBottom = '0px';
+        } else if (progressY > 0) {
+          current.style.paddingTop = '';
+          current.style.paddingBottom = '';
+        }
       }
       if (menu && isCurrent) {
         menu.style.opacity = String(menuP);
         menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
         if (menuP > 0.02) stage.classList.add('show-menu');
         else stage.classList.remove('show-menu');
+      }
+      // In menu zone keep current card's top edge visible (no mask fade) so rounded corners show.
+      if (inMenuZone && current) {
+        current.style.setProperty('--screen-fade-top', '0px');
+        current.style.setProperty('--screen-fade-bottom', '0px');
+        current.classList.remove('screen-edge-fade');
       }
       // Side peeks appear in switching zone and menu zone.
       if (progressY > h * 0.1 && Math.abs(effectiveDx) > 10) stage.classList.add('peek-side');
@@ -2840,7 +2857,10 @@
         current.style.background = '';
         current.style.overflowY = '';
         current.style.opacity = '';
+        current.style.paddingTop = '';
+        current.style.paddingBottom = '';
         current.style.removeProperty('--screen-fade-top');
+        current.style.removeProperty('--screen-fade-bottom');
         const detail = current.querySelector('.trip-detail-body');
         const compact = current.querySelector('.trip-compact-header');
         if (detail) { detail.style.transition = ''; detail.style.opacity = ''; detail.style.pointerEvents = ''; }
@@ -2879,16 +2899,22 @@
         // Land at bottom as a full-size (100%) card showing only the top edge/header area.
         current.style.transform = `translateY(${peekY}px) scaleY(1)`;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = '24px 24px 0 0';
+        current.style.borderRadius = '32px 32px 0 0';
         current.style.overflowY = 'hidden';
         current.style.background = 'var(--paper)';
-        current.style.boxShadow = '0 10px 30px rgba(0,0,0,0.10)';
+        current.style.boxShadow = '0 -8px 28px rgba(0,0,0,0.12)';
         current.style.opacity = '1';
         current.style.setProperty('--screen-fade-top', '0px');
+        current.style.setProperty('--screen-fade-bottom', '0px');
+        current.classList.remove('screen-edge-fade');
+        // Remove large top padding so the rounded top edge + handle are visible in the peek.
+        current.style.paddingTop = '4px';
+        // Pull the content closer to the bottom edge (return date nearly flush).
+        current.style.paddingBottom = '0px';
         const detail = current.querySelector('.trip-detail-body');
         const compact = current.querySelector('.trip-compact-header');
         if (detail) { detail.style.transition = 'opacity .24s ease'; detail.style.opacity = '0'; detail.style.pointerEvents = 'none'; }
-        if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '160px'; compact.style.pointerEvents = 'none'; }
+        if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '150px'; compact.style.pointerEvents = 'none'; }
       }
       const menu = stage.querySelector('.trip-menu-layer');
       if (menu) {
