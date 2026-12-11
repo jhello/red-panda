@@ -2371,7 +2371,7 @@
       </div>`;
   }
 
-  function tripCardMarkup(journey, { showActions = false, emptyTitleKey = 'trip.emptyTitle', emptySubKey = 'trip.emptySub' } = {}) {
+  function tripCardMarkup(journey, { showActions = false, emptyTitleKey = 'trip.emptyTitle', emptySubKey = 'trip.emptySub', compact = false } = {}) {
     if (!journey) {
       return `
         <div class="trip-stack">
@@ -2384,30 +2384,44 @@
         </div>`;
     }
     const trip = { journey, status: isJourneyOngoing(journey) ? 'ongoing' : (isJourneyFuture(journey) ? 'upcoming' : 'ended') };
+    const { depart, ret } = journeyRange(journey);
+    const departDate = fmtDay(depart) || '—';
+    const returnDate = fmtDay(ret) || '—';
+    const compactHeader = compact ? `
+        <div class="trip-compact-header" id="trip-compact-header" aria-hidden="true">
+          <span class="trip-peek-handle" aria-hidden="true"></span>
+          <span class="trip-compact-title">${esc(journey.name || t('trip.currentTrip'))}</span>
+          <span class="trip-compact-dates">
+            <span class="trip-compact-date"><span>${esc(t('plan.fieldDeparture'))}</span><b>${esc(departDate)}</b></span>
+            <span class="trip-compact-date"><span>${esc(t('plan.fieldReturnTrip'))}</span><b>${esc(returnDate)}</b></span>
+          </span>
+        </div>` : '';
     return `
-      <div class="trip-stack">
-        ${showActions ? tripActionButtonsMarkup(journey) : ''}
-        <section id="trip-hero">
-          ${tripHeroMarkup(trip)}
-        </section>
+      <div class="trip-stack${compact ? ' has-compact-header' : ''}">
+        ${compactHeader}
+        <div class="trip-detail-body">
+          ${showActions ? tripActionButtonsMarkup(journey) : ''}
+          <section id="trip-hero">
+            ${tripHeroMarkup(trip)}
+          </section>
 
-        <section class="card panel">
-          <h2 class="panel-title">${esc(t('trip.infoTitle'))}</h2>
-          <p class="panel-sub">${esc(t('trip.soonHint'))}</p>
-          <div class="info-grid">
-            ${soonCell(t('trip.weather'))}
-            ${soonCell(t('trip.traffic'))}
-          </div>
-        </section>
+          <section class="card panel">
+            <h2 class="panel-title">${esc(t('trip.infoTitle'))}</h2>
+            <p class="panel-sub">${esc(t('trip.soonHint'))}</p>
+            <div class="info-grid">
+              ${soonCell(t('trip.weather'))}
+              ${soonCell(t('trip.traffic'))}
+            </div>
+          </section>
 
-        <section class="card panel">
-          <h2 class="panel-title">${esc(t('trip.filesTitle'))}</h2>
-          <div class="info-grid">
-            ${soonCell(t('trip.ticket'))}
-            ${soonCell(t('trip.trainTicket'))}
-          </div>
-        </section>
-
+          <section class="card panel">
+            <h2 class="panel-title">${esc(t('trip.filesTitle'))}</h2>
+            <div class="info-grid">
+              ${soonCell(t('trip.ticket'))}
+              ${soonCell(t('trip.trainTicket'))}
+            </div>
+          </section>
+        </div>
       </div>`;
   }
 
@@ -2457,7 +2471,7 @@
       const msg = side === 'past' ? t('trip.noEarlier') : t('trip.noLater');
       return `<div class="trip-neighbor trip-neighbor-empty"><p>${esc(msg)}</p></div>`;
     }
-    return `<div class="trip-neighbor" data-neighbor-id="${esc(journey.id)}">${tripCardMarkup(journey, { showActions: false })}</div>`;
+    return `<div class="trip-neighbor" data-neighbor-id="${esc(journey.id)}">${tripCardMarkup(journey, { showActions: false, compact: true })}</div>`;
   }
 
   /** 行程页：默认页面，展示当前正在进行的行程。 */
@@ -2511,7 +2525,7 @@
                   ${tripNeighborMarkup(past, 'past')}
                 </div>
                 <div class="trip-side trip-side-current" id="trip-side-current">
-                  ${tripCardMarkup(displayAnchor, { showActions: true, emptyTitleKey: 'trip.emptyTitle', emptySubKey: 'trip.emptySub' })}
+                  ${tripCardMarkup(displayAnchor, { showActions: true, emptyTitleKey: 'trip.emptyTitle', emptySubKey: 'trip.emptySub', compact: true })}
                 </div>
                 <div class="trip-side trip-side-future" id="trip-side-future">
                   ${tripNeighborMarkup(future, 'future')}
@@ -2719,37 +2733,48 @@
     function setTrack(dx, dy, animate = false) {
       track.style.transition = animate ? `transform .32s ${ease}` : 'none';
       const w = width();
+      const h = height();
       const baseX = -w;
       const current = currentSide();
       const pastSide = document.getElementById('trip-side-past');
       const futureSide = document.getElementById('trip-side-future');
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
-      // Pull-down spec: at 10% screen height the current trip reaches its minimum
-      // scale of 50% (width+height shrink proportionally). The faded top edge also
-      // becomes solid over the same 0..10% progress.
-      const pullP = Math.min(progressY / Math.max(1, height() * 0.1), 1);
+      // Zones (by pull-down distance):
+      // 0..10%  : shrink 1 -> 0.5, top fade becomes solid; NO horizontal follow.
+      // 10..20% : keep scale 0.5, fully opaque, horizontal follow enabled.
+      // >20%    : keep scale 0.5, all trips fade out gradually, menu reveals;
+      //           on release auto-fall to menu.
+      const pullP = Math.min(progressY / Math.max(1, h * 0.1), 1);
       const scale = 1 - pullP * 0.5;
+      const inSwitchZone = progressY > h * 0.1 && progressY <= h * 0.2;
+      const inMenuZone = progressY > h * 0.2;
+      const menuP = inMenuZone ? Math.min((progressY - h * 0.2) / Math.max(1, h * 0.18), 1) : 0;
       const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
+      // Horizontal follow is disabled in 0..10% zone.
+      const effectiveDx = progressY <= h * 0.1 ? 0 : dx;
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
       const baseTx = progressY > 0 ? w * (1 - 3 * trackScaleX) / 2 : baseX;
-      let tx = baseTx + dx;
-      if (dx > 0 && !canGoPast) tx = baseTx + dx * 0.25;
-      if (dx < 0 && !canGoFuture) tx = baseTx + dx * 0.25;
+      let tx = baseTx + effectiveDx;
+      if (effectiveDx > 0 && !canGoPast) tx = baseTx + effectiveDx * 0.25;
+      if (effectiveDx < 0 && !canGoFuture) tx = baseTx + effectiveDx * 0.25;
       track.style.transform = `translateX(${tx}px) scaleX(${trackScaleX})`;
+
       // Every panel shrinks in both axes and moves down together; aspect ratio + heights stay synced.
-      const verticalTransform = progressY > 0 ? `translateY(${progressY}px) scaleY(${scale})` : '';
-      if (pastSide) {
-        pastSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
-        pastSide.style.transform = verticalTransform;
-        pastSide.style.transformOrigin = 'top center';
-      }
-      if (futureSide) {
-        futureSide.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
-        futureSide.style.transform = verticalTransform;
-        futureSide.style.transformOrigin = 'top center';
+      // In menu zone, cap the fall so the card settles toward the bottom peek position (not off-screen).
+      const maxPullY = Math.max(0, h - getPeekHeight());
+      const visualY = inMenuZone ? Math.min(progressY, maxPullY) : progressY;
+      const verticalTransform = progressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
+      // >20%: all trips gradually become transparent to reveal menu behind.
+      const sideOpacity = inMenuZone ? String(Math.max(0, 1 - menuP)) : (progressY > 0 ? '1' : '');
+      for (const [side, canGo] of [[pastSide, canGoPast], [futureSide, canGoFuture]]) {
+        if (!side) continue;
+        side.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
+        side.style.transform = verticalTransform;
+        side.style.transformOrigin = 'top center';
+        side.style.opacity = progressY > 0 ? sideOpacity : '';
       }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
@@ -2760,22 +2785,37 @@
         current.style.background = pullP > 0.02 ? 'var(--paper)' : '';
         current.style.overflowY = progressY > 0 ? 'hidden' : '';
         // Top edge was faded (screen-edge-fade mask). As the card is pulled down,
-        // make that top fade gradually become solid.
+        // make that top fade gradually become solid over 0..10%.
         if (progressY > 0) current.style.setProperty('--screen-fade-top', `${(topInsetPx * (1 - pullP)).toFixed(2)}px`);
         else current.style.removeProperty('--screen-fade-top');
+        // >20%: details fade out, compact title/dates fade in (card itself stays visible as bottom peek).
+        const detail = current.querySelector('.trip-detail-body');
+        const compact = current.querySelector('.trip-compact-header');
+        if (detail) {
+          detail.style.transition = animate ? 'opacity .24s ease' : 'none';
+          detail.style.opacity = inMenuZone ? String(Math.max(0, 1 - menuP * 1.4)) : '1';
+          detail.style.pointerEvents = inMenuZone && menuP > 0.6 ? 'none' : '';
+        }
+        if (compact) {
+          compact.style.transition = animate ? 'opacity .24s ease, transform .24s ease, max-height .24s ease' : 'none';
+          compact.style.opacity = inMenuZone ? String(Math.min(1, menuP * 1.2)) : '0';
+          compact.style.transform = inMenuZone ? `translateY(${(1 - Math.min(1, menuP)) * 8}px)` : 'translateY(8px)';
+          compact.style.maxHeight = inMenuZone ? '140px' : '0px';
+          compact.style.pointerEvents = 'none';
+        }
+        // Keep current card visible so its compact header can remain as the bottom peek.
+        current.style.opacity = progressY > 0 ? '1' : '';
       }
       if (menu && isCurrent) {
-        // Keep menu reveal paced over a larger pull distance so it doesn't jump to full at 10%.
-        const menuPullP = Math.min(progressY / Math.max(80, height() * 0.25), 1);
-        const menuP = menuPullP * (1 - Math.min(1, Math.abs(dx) / Math.max(1, width() * 0.5))); // menu fades out during horizontal drag
         menu.style.opacity = String(menuP);
         menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
         if (menuP > 0.02) stage.classList.add('show-menu');
         else stage.classList.remove('show-menu');
       }
-      // Side peeks only appear once we're in pull-down territory.
-      if (Math.abs(dx) > 10 && progressY > 8) stage.classList.add('peek-side');
+      // Side peeks appear in switching zone and menu zone.
+      if (progressY > h * 0.1 && Math.abs(effectiveDx) > 10) stage.classList.add('peek-side');
       else stage.classList.remove('peek-side');
+      stage.dataset.pullZone = inMenuZone ? 'menu' : (inSwitchZone ? 'switch' : (progressY > 0 ? 'shrink' : ''));
     }
 
     function resetVisual(animate = true) {
@@ -2790,6 +2830,7 @@
         side.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
         side.style.transform = '';
         side.style.transformOrigin = '';
+        side.style.opacity = '';
       }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
@@ -2800,27 +2841,54 @@
         current.style.overflowY = '';
         current.style.opacity = '';
         current.style.removeProperty('--screen-fade-top');
+        const detail = current.querySelector('.trip-detail-body');
+        const compact = current.querySelector('.trip-compact-header');
+        if (detail) { detail.style.transition = ''; detail.style.opacity = ''; detail.style.pointerEvents = ''; }
+        if (compact) { compact.style.transition = ''; compact.style.opacity = ''; compact.style.transform = ''; compact.style.maxHeight = ''; compact.style.pointerEvents = ''; }
       }
       if (menu) { menu.style.opacity = ''; menu.style.transform = ''; }
       stage.classList.remove('peek-side');
       stage.classList.remove('show-menu');
+      delete stage.dataset.pullZone;
     }
 
-    function openMenuMode() {
+    function openMenuMode(fromPull = false) {
       cancelMomentumScroll();
       stage.classList.add('menu-mode');
       stage.classList.add('show-menu');
       stage.classList.remove('peek-side');
       document.body.classList.add('trip-menu-open');
       const current = currentSide();
+      const pastSide = document.getElementById('trip-side-past');
+      const futureSide = document.getElementById('trip-side-future');
       track.style.transition = `transform .32s ${ease}`;
-      track.style.transform = `translateX(${-width()}px)`;
+      // Keep centered on current slot; use same base formula as setTrack for scale=0.5.
+      const menuScale = 0.5;
+      const menuTx = width() * (1 - 3 * menuScale) / 2;
+      track.style.transform = `translateX(${menuTx}px) scaleX(${menuScale})`;
+      const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
+      for (const side of [pastSide, futureSide]) {
+        if (!side) continue;
+        side.style.transition = `transform .32s ${ease}, opacity .32s ease`;
+        side.style.transform = `translateY(${height() - getPeekHeight()}px) scaleY(0.5)`;
+        side.style.transformOrigin = 'top center';
+        side.style.opacity = '0';
+      }
       if (current) {
         current.style.transition = transformTransition;
-        // No separate peek: current trip itself remains at screen bottom, with its own top edge.
-        current.style.transform = `translateY(${height() - getPeekHeight()}px) scale(0.92)`;
+        // Card shrinks to 50% and falls to bottom, leaving only the compact header peeking.
+        current.style.transform = `translateY(${height() - getPeekHeight()}px) scaleY(0.5)`;
+        current.style.transformOrigin = 'top center';
         current.style.borderRadius = '24px';
         current.style.overflowY = 'hidden';
+        current.style.background = 'var(--paper)';
+        current.style.boxShadow = '0 10px 30px rgba(0,0,0,0.10)';
+        current.style.opacity = '1';
+        current.style.setProperty('--screen-fade-top', '0px');
+        const detail = current.querySelector('.trip-detail-body');
+        const compact = current.querySelector('.trip-compact-header');
+        if (detail) { detail.style.transition = 'opacity .24s ease'; detail.style.opacity = '0'; detail.style.pointerEvents = 'none'; }
+        if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '140px'; compact.style.pointerEvents = 'none'; }
       }
       const menu = stage.querySelector('.trip-menu-layer');
       if (menu) {
@@ -2828,6 +2896,7 @@
         menu.style.opacity = '1';
         menu.style.transform = 'translateY(0) scale(1)';
       }
+      delete stage.dataset.pullZone;
     }
 
     function closeMenuMode(animate = true) {
@@ -2894,7 +2963,7 @@
       }
 
       if (gest.type === 'pull') {
-        // Once pulled down from top, horizontal drag switches neighbor; menu opacity fades with horizontal drag.
+        // Once pulled down from top, horizontal drag switches neighbor (only after 10% pull).
         e.preventDefault();
         gest.dx = dx;
         gest.dy = Math.max(0, dy);
@@ -2966,19 +3035,40 @@
       }
 
       if (type === 'pull') {
-        const commitX = Math.abs(dx) > w * 0.5 && dy <= h * 0.25;
-        const commitY = dy > h * 0.25 && Math.abs(dx) <= w * 0.5;
-        if (commitX && dx > 0 && canGoPast) {
-          setTrack(w, 0, true);
-          setTimeout(() => { state.tripAnchorId = String(past.id); renderTripStage({ anchorId: past.id, mode: 'past' }); }, 280);
+        const pullY = Math.max(0, dy);
+        // >20% screen height: auto-fall into menu mode (regardless of horizontal offset).
+        if (isCurrent && pullY > h * 0.2) {
+          openMenuMode(true);
           return;
         }
-        if (commitX && dx < 0 && canGoFuture) {
-          setTrack(-w, 0, true);
-          setTimeout(() => { state.tripAnchorId = String(future.id); renderTripStage({ anchorId: future.id, mode: 'future' }); }, 280);
+        // 10%..20%: horizontal switching is enabled; decide based on which trip's
+        // centerline is closest to the screen centerline at release.
+        if (pullY > h * 0.1) {
+          // Snap to the trip whose visual center is closest to screen center.
+          // At rest current center is screen center (offset 0). Each neighbor is offset by w.
+          const offset = dx; // current center offset from screen center
+          const distCurrent = Math.abs(offset);
+          const distPast = canGoPast ? Math.abs(offset - w) : Infinity;
+          const distFuture = canGoFuture ? Math.abs(offset + w) : Infinity;
+          const min = Math.min(distCurrent, distPast, distFuture);
+          let target = 'current';
+          if (min === distPast) target = 'past';
+          else if (min === distFuture) target = 'future';
+          if (target === 'past') {
+            setTrack(w, 0, true);
+            setTimeout(() => { state.tripAnchorId = String(past.id); renderTripStage({ anchorId: past.id, mode: 'past' }); }, 280);
+            return;
+          }
+          if (target === 'future') {
+            setTrack(-w, 0, true);
+            setTimeout(() => { state.tripAnchorId = String(future.id); renderTripStage({ anchorId: future.id, mode: 'future' }); }, 280);
+            return;
+          }
+          // Snap back to current.
+          resetVisual(true);
           return;
         }
-        if (isCurrent && commitY) { openMenuMode(); return; }
+        // 0..10%: no horizontal switching / no menu commit; snap back.
         resetVisual(true);
       }
     }
@@ -3003,7 +3093,42 @@
     if (menuPeek) {
       let pDrag = null;
       const peekHeight = () => getPeekHeight();
-      const currentTransformFor = (h, p) => `translateY(${(h - peekHeight()) * (1 - p)}px) scale(${0.92 + 0.08 * p})`;
+      const applyMenuPeekDrag = (dy) => {
+        const current = currentSide();
+        if (!current) return;
+        const h = height();
+        const ph = peekHeight();
+        const w = width();
+        if (dy < 0) {
+          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
+          const scale = 0.5 + 0.5 * p;
+          track.style.transition = 'none';
+          track.style.transform = `translateX(${(-w + w * (1 - 3 * scale) / 2 + w)}px) scaleX(${scale})`;
+          current.style.transition = 'none';
+          current.style.transform = `translateY(${(h - ph) * (1 - p)}px) scaleY(${scale})`;
+          // Fade details back in a bit while pulling up; compact fades out.
+          const detail = current.querySelector('.trip-detail-body');
+          const compact = current.querySelector('.trip-compact-header');
+          if (detail) { detail.style.opacity = String(Math.min(1, p * 1.2)); }
+          if (compact) { compact.style.opacity = String(Math.max(0, 1 - p * 1.2)); compact.style.maxHeight = '140px'; }
+          current.style.opacity = '1';
+        } else {
+          // Small downward resistance while peeking at bottom.
+          track.style.transition = 'none';
+          track.style.transform = `translateX(${-width()}px) scaleX(0.5)`;
+          current.style.transition = 'none';
+          current.style.transform = `translateY(${(h - ph) + dy * 0.12}px) scaleY(0.5)`;
+        }
+      };
+      const settleMenuPeek = (dy) => {
+        const h = height();
+        if (dy < -(h * 0.25)) {
+          closeMenuMode(true);
+        } else {
+          // Snap back to menu peek.
+          openMenuMode(false);
+        }
+      };
       menuPeek.addEventListener('touchstart', (e) => {
         if (!stage.classList.contains('menu-mode')) return;
         if (!e.touches || e.touches.length !== 1) return;
@@ -3020,35 +3145,14 @@
         pDrag.dy = dy;
         pDrag.dx = dx;
         e.preventDefault();
-        const current = currentSide();
-        if (current && dy < 0) {
-          const h = height();
-          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
-          current.style.transition = 'none';
-          current.style.transform = currentTransformFor(h, p);
-          current.style.opacity = String(0.2 + 0.8 * p);
-        } else if (current && dy > 0) {
-          // Small downward resistance while peeking at bottom.
-          current.style.transition = 'none';
-          current.style.transform = `translateY(${(height() - peekHeight()) + dy * 0.12}px) scale(0.92)`;
-        }
+        applyMenuPeekDrag(dy);
       }, { passive: false });
       const endPeek = () => {
         if (!pDrag) return;
         const dy = pDrag.dy;
         pDrag = null;
         menuPeek.style.transition = '';
-        const h = height();
-        if (dy < -(h * 0.25)) {
-          closeMenuMode(true);
-        } else {
-          const current = currentSide();
-          if (current) {
-            current.style.transition = transformTransition;
-            current.style.transform = `translateY(${h - peekHeight()}px) scale(0.92)`;
-            current.style.opacity = '';
-          }
-        }
+        settleMenuPeek(dy);
       };
       menuPeek.addEventListener('touchend', endPeek, { passive: true });
       menuPeek.addEventListener('touchcancel', endPeek, { passive: true });
@@ -3067,25 +3171,14 @@
         if (!pPointer || e.pointerId !== pPointer.pointerId || e.pointerType === 'touch') return;
         const dy = e.clientY - pPointer.startY;
         pPointer.dy = dy;
-        if (dy < 0) {
-          const h = height();
-          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
-          menuPeek.style.transform = currentTransformFor(h, p);
-          menuPeek.style.opacity = String(0.2 + 0.8 * p);
-        }
+        applyMenuPeekDrag(dy);
       });
       const endPeekPointer = (e) => {
         if (!pPointer || (e && e.pointerId !== pPointer.pointerId) || e?.pointerType === 'touch') return;
         const dy = pPointer.dy;
         pPointer = null;
         menuPeek.style.transition = '';
-        const h = height();
-        if (dy < -(h * 0.25)) closeMenuMode(true);
-        else {
-          menuPeek.style.transition = transformTransition;
-          menuPeek.style.transform = `translateY(${h - peekHeight()}px) scale(0.92)`;
-          menuPeek.style.opacity = '';
-        }
+        settleMenuPeek(dy);
       };
       menuPeek.addEventListener('pointerup', endPeekPointer);
       menuPeek.addEventListener('pointercancel', endPeekPointer);
