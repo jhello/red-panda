@@ -2673,7 +2673,7 @@
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
     const currentSide = () => document.getElementById('trip-side-current');
-    const getPeekHeight = () => Math.max(76, Math.min(120, height() * 0.14));
+    const getPeekHeight = () => Math.max(110, Math.min(150, height() * 0.16));
     const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
     const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
     let scrollMomentumRaf = 0;
@@ -2751,8 +2751,8 @@
       const inMenuZone = progressY > h * 0.2;
       const menuP = inMenuZone ? Math.min((progressY - h * 0.2) / Math.max(1, h * 0.18), 1) : 0;
       const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
-      // Horizontal follow is disabled in 0..10% zone.
-      const effectiveDx = progressY <= h * 0.1 ? 0 : dx;
+      // Horizontal follow is disabled in 0..10% zone and in >20% menu zone.
+      const effectiveDx = (progressY <= h * 0.1 || inMenuZone) ? 0 : dx;
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
@@ -2780,7 +2780,7 @@
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = pullP > 0.02 ? `${16 + pullP * 16}px` : '';
+        current.style.borderRadius = pullP > 0.02 ? `${16 + pullP * 16}px ${16 + pullP * 16}px 0 0` : '';
         current.style.boxShadow = pullP > 0.02 ? `0 10px 30px rgba(0,0,0,${(0.06 + pullP * 0.06).toFixed(3)})` : '';
         current.style.background = pullP > 0.02 ? 'var(--paper)' : '';
         current.style.overflowY = progressY > 0 ? 'hidden' : '';
@@ -2800,7 +2800,7 @@
           compact.style.transition = animate ? 'opacity .24s ease, transform .24s ease, max-height .24s ease' : 'none';
           compact.style.opacity = inMenuZone ? String(Math.min(1, menuP * 1.2)) : '0';
           compact.style.transform = inMenuZone ? `translateY(${(1 - Math.min(1, menuP)) * 8}px)` : 'translateY(8px)';
-          compact.style.maxHeight = inMenuZone ? '140px' : '0px';
+          compact.style.maxHeight = inMenuZone ? '160px' : '0px';
           compact.style.pointerEvents = 'none';
         }
         // Keep current card visible so its compact header can remain as the bottom peek.
@@ -2861,25 +2861,25 @@
       const current = currentSide();
       const pastSide = document.getElementById('trip-side-past');
       const futureSide = document.getElementById('trip-side-future');
+      const w = width();
+      const h = height();
       track.style.transition = `transform .32s ${ease}`;
-      // Keep centered on current slot; use same base formula as setTrack for scale=0.5.
-      const menuScale = 0.5;
-      const menuTx = width() * (1 - 3 * menuScale) / 2;
-      track.style.transform = `translateX(${menuTx}px) scaleX(${menuScale})`;
-      const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
+      // Restore to full-size card at bottom peek (100% width/height).
+      track.style.transform = `translateX(${-w}px) scaleX(1)`;
+      const peekY = h - getPeekHeight();
       for (const side of [pastSide, futureSide]) {
         if (!side) continue;
         side.style.transition = `transform .32s ${ease}, opacity .32s ease`;
-        side.style.transform = `translateY(${height() - getPeekHeight()}px) scaleY(0.5)`;
+        side.style.transform = `translateY(${peekY}px) scaleY(1)`;
         side.style.transformOrigin = 'top center';
         side.style.opacity = '0';
       }
       if (current) {
         current.style.transition = transformTransition;
-        // Card shrinks to 50% and falls to bottom, leaving only the compact header peeking.
-        current.style.transform = `translateY(${height() - getPeekHeight()}px) scaleY(0.5)`;
+        // Land at bottom as a full-size (100%) card showing only the top edge/header area.
+        current.style.transform = `translateY(${peekY}px) scaleY(1)`;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = '24px';
+        current.style.borderRadius = '24px 24px 0 0';
         current.style.overflowY = 'hidden';
         current.style.background = 'var(--paper)';
         current.style.boxShadow = '0 10px 30px rgba(0,0,0,0.10)';
@@ -2888,7 +2888,7 @@
         const detail = current.querySelector('.trip-detail-body');
         const compact = current.querySelector('.trip-compact-header');
         if (detail) { detail.style.transition = 'opacity .24s ease'; detail.style.opacity = '0'; detail.style.pointerEvents = 'none'; }
-        if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '140px'; compact.style.pointerEvents = 'none'; }
+        if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '160px'; compact.style.pointerEvents = 'none'; }
       }
       const menu = stage.querySelector('.trip-menu-layer');
       if (menu) {
@@ -3101,23 +3101,23 @@
         const w = width();
         if (dy < 0) {
           const p = Math.min(1, Math.abs(dy) / (h * 0.25));
-          const scale = 0.5 + 0.5 * p;
+          // Card is already full size (100%) at peek; only move it upward, keep size.
           track.style.transition = 'none';
-          track.style.transform = `translateX(${(-w + w * (1 - 3 * scale) / 2 + w)}px) scaleX(${scale})`;
+          track.style.transform = `translateX(${-w}px) scaleX(1)`;
           current.style.transition = 'none';
-          current.style.transform = `translateY(${(h - ph) * (1 - p)}px) scaleY(${scale})`;
+          current.style.transform = `translateY(${(h - ph) * (1 - p)}px) scaleY(1)`;
           // Fade details back in a bit while pulling up; compact fades out.
           const detail = current.querySelector('.trip-detail-body');
           const compact = current.querySelector('.trip-compact-header');
           if (detail) { detail.style.opacity = String(Math.min(1, p * 1.2)); }
-          if (compact) { compact.style.opacity = String(Math.max(0, 1 - p * 1.2)); compact.style.maxHeight = '140px'; }
+          if (compact) { compact.style.opacity = String(Math.max(0, 1 - p * 1.2)); compact.style.maxHeight = '160px'; }
           current.style.opacity = '1';
         } else {
           // Small downward resistance while peeking at bottom.
           track.style.transition = 'none';
-          track.style.transform = `translateX(${-width()}px) scaleX(0.5)`;
+          track.style.transform = `translateX(${-w}px) scaleX(1)`;
           current.style.transition = 'none';
-          current.style.transform = `translateY(${(h - ph) + dy * 0.12}px) scaleY(0.5)`;
+          current.style.transform = `translateY(${(h - ph) + dy * 0.12}px) scaleY(1)`;
         }
       };
       const settleMenuPeek = (dy) => {

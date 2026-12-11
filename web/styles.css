@@ -2002,8 +2002,8 @@ img.seal {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 0 16px;
+  gap: 6px;
+  padding: 10px 16px 0;
   margin: 0 0 0;
   opacity: 0;
   max-height: 0;
@@ -2013,7 +2013,7 @@ img.seal {
 }
 .trip-stage.menu-mode .trip-side-current .trip-compact-header,
 .trip-side-current .trip-compact-header.is-visible {
-  max-height: 120px;
+  max-height: 160px;
 }
 .trip-compact-title {
   font-size: 16px;
