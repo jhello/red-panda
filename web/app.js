@@ -2725,8 +2725,12 @@
       const futureSide = document.getElementById('trip-side-future');
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
-      const shrink = Math.min(progressY / Math.max(1, height() * 0.9), 1);
-      const scale = Math.max(0.1, 1 - shrink * 1.1); // double shrink amount; keep S positive + aspect ratio
+      // Pull-down spec: at 10% screen height the current trip reaches its minimum
+      // scale of 50% (width+height shrink proportionally). The faded top edge also
+      // becomes solid over the same 0..10% progress.
+      const pullP = Math.min(progressY / Math.max(1, height() * 0.1), 1);
+      const scale = 1 - pullP * 0.5;
+      const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
@@ -2751,15 +2755,19 @@
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = shrink > 0.02 ? `${16 + shrink * 16}px` : '';
-        current.style.boxShadow = shrink > 0.02 ? '0 10px 30px rgba(0,0,0,0.10)' : '';
-        current.style.background = shrink > 0.02 ? 'var(--paper)' : '';
+        current.style.borderRadius = pullP > 0.02 ? `${16 + pullP * 16}px` : '';
+        current.style.boxShadow = pullP > 0.02 ? `0 10px 30px rgba(0,0,0,${(0.06 + pullP * 0.06).toFixed(3)})` : '';
+        current.style.background = pullP > 0.02 ? 'var(--paper)' : '';
         current.style.overflowY = progressY > 0 ? 'hidden' : '';
+        // Top edge was faded (screen-edge-fade mask). As the card is pulled down,
+        // make that top fade gradually become solid.
+        if (progressY > 0) current.style.setProperty('--screen-fade-top', `${(topInsetPx * (1 - pullP)).toFixed(2)}px`);
+        else current.style.removeProperty('--screen-fade-top');
       }
       if (menu && isCurrent) {
-        const pullP = Math.min(1, progressY / Math.max(80, height() * 0.25));
-        const horizontalP = Math.min(1, Math.abs(dx) / Math.max(1, width() * 0.5));
-        const menuP = pullP * (1 - horizontalP); // menu fades out during horizontal drag
+        // Keep menu reveal paced over a larger pull distance so it doesn't jump to full at 10%.
+        const menuPullP = Math.min(progressY / Math.max(80, height() * 0.25), 1);
+        const menuP = menuPullP * (1 - Math.min(1, Math.abs(dx) / Math.max(1, width() * 0.5))); // menu fades out during horizontal drag
         menu.style.opacity = String(menuP);
         menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
         if (menuP > 0.02) stage.classList.add('show-menu');
@@ -2791,6 +2799,7 @@
         current.style.background = '';
         current.style.overflowY = '';
         current.style.opacity = '';
+        current.style.removeProperty('--screen-fade-top');
       }
       if (menu) { menu.style.opacity = ''; menu.style.transform = ''; }
       stage.classList.remove('peek-side');

@@ -221,12 +221,13 @@ code {
 
 /* 长页面滚到上下边缘时渐隐；顶部从屏幕最上沿淡入到通知栏下沿。 */
 .screen-edge-fade {
+  --screen-fade-top: var(--top-inset);
   --screen-fade-bottom: 0px;
   --screen-nav-h: var(--nav-h, 0px);
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 var(--top-inset),
+    #000 var(--screen-fade-top),
     #000 calc(100% - var(--screen-nav-h) - var(--screen-fade-bottom)),
     transparent calc(100% - var(--screen-nav-h)),
     transparent 100%
@@ -234,7 +235,7 @@ code {
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    #000 var(--top-inset),
+    #000 var(--screen-fade-top),
     #000 calc(100% - var(--screen-nav-h) - var(--screen-fade-bottom)),
     transparent calc(100% - var(--screen-nav-h)),
     transparent 100%
