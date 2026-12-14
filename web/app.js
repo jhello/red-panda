@@ -7290,12 +7290,13 @@
         },
         setSatellite(map, enabled) {
           const TileLayer = window.AMap?.TileLayer;
+          if (!TileLayer) return;
           let layers = map.__redPandaLayers;
           if (!layers) {
             layers = {
               enabled: false,
-              satellite: typeof TileLayer?.Satellite === 'function' ? new TileLayer.Satellite() : null,
-              roadNet: typeof TileLayer?.RoadNet === 'function' ? new TileLayer.RoadNet() : null,
+              satellite: typeof TileLayer.Satellite === 'function' ? new TileLayer.Satellite() : null,
+              roadNet: typeof TileLayer.RoadNet === 'function' ? new TileLayer.RoadNet() : null,
             };
             map.__redPandaLayers = layers;
           }
@@ -7303,8 +7304,10 @@
           layers.enabled = enabled;
           [layers.satellite, layers.roadNet].forEach((layer) => {
             if (!layer) return;
-            if (enabled) map.add(layer);
-            else map.remove(layer);
+            try {
+              if (enabled) map.add(layer);
+              else map.remove(layer);
+            } catch {}
           });
         },
         center(map) {
@@ -7771,18 +7774,24 @@
         closePicker();
       } catch (err) { toast(err.message, 'error'); }
     }
+    let lastPickerActionAt = 0;
     const handlePickerAction = (e) => {
-      if (e.target.closest('#origin-picker-back')) {
-        e.preventDefault(); e.stopPropagation();
+      const actionBtn = e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-layer, #origin-picker-confirm');
+      if (!actionBtn) return false;
+      e.preventDefault(); e.stopPropagation();
+      const now = Date.now();
+      if (now - lastPickerActionAt < 450) return true;
+      lastPickerActionAt = now;
+      if (actionBtn.closest('#origin-picker-back')) {
         if (planAddressRequest?.source === 'new') {
           planAddressRequest = null;
           goBack();
         } else closePicker();
         return true;
       }
-      if (e.target.closest('#origin-picker-locate')) { e.preventDefault(); e.stopPropagation(); locateCurrent(true); return true; }
-      if (e.target.closest('#origin-picker-layer')) { e.preventDefault(); e.stopPropagation(); toggleMapLayer(); return true; }
-      if (e.target.closest('#origin-picker-confirm')) { e.preventDefault(); e.stopPropagation(); confirmPick(); return true; }
+      if (actionBtn.closest('#origin-picker-locate')) { locateCurrent(true); return true; }
+      if (actionBtn.closest('#origin-picker-layer')) { toggleMapLayer(); return true; }
+      if (actionBtn.closest('#origin-picker-confirm')) { confirmPick(); return true; }
     };
     picker?.addEventListener('click', handlePickerAction);
     picker?.addEventListener('pointerup', handlePickerAction);
