@@ -14,12 +14,21 @@
     decimalSeparator: 'red-panda.decimal-separator',
     drafts: 'red-panda.drafts',
     mapProvider: 'red-panda.map-provider',
+    mapLayer: 'red-panda.map-layer',
   };
 
   const MAP_PROVIDERS = ['amap', 'google'];
+  const MAP_LAYERS = ['standard', 'satellite'];
   function currentMapProvider() {
     const saved = localStorage.getItem(STORAGE.mapProvider);
     return MAP_PROVIDERS.includes(saved) ? saved : 'amap';
+  }
+  function currentMapLayer() {
+    const saved = localStorage.getItem(STORAGE.mapLayer);
+    return MAP_LAYERS.includes(saved) ? saved : 'standard';
+  }
+  function saveMapLayer(layer) {
+    localStorage.setItem(STORAGE.mapLayer, MAP_LAYERS.includes(layer) ? layer : 'standard');
   }
 
   const app = document.getElementById('app');
@@ -6876,6 +6885,7 @@
               <div class="origin-picker-map-wrap">
                 <div id="origin-picker-map" class="origin-picker-map"></div>
                 <div class="origin-picker-center-pin" aria-hidden="true"></div>
+                <button type="button" class="origin-picker-layer${currentMapLayer() === 'satellite' ? ' is-satellite' : ''}" id="origin-picker-layer" aria-label="${esc(currentMapLayer() === 'satellite' ? t('settings.mapLayerSwitchToStandard') : t('settings.mapLayerSwitchToSatellite'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg><span class="origin-picker-layer-text">${esc(currentMapLayer() === 'satellite' ? t('settings.mapLayerSatellite') : t('settings.mapLayerStandard'))}</span></button>
                 <button type="button" class="origin-picker-locate" id="origin-picker-locate" aria-label="${esc(t('settings.originLocateCurrent'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
               </div>
               <div id="origin-picker-drag" class="origin-picker-drag" role="separator" aria-label="${esc(t('settings.originDragAdjust'))}"><span></span></div>
@@ -7278,6 +7288,25 @@
           map.on('zoomend', onMove);
           return map;
         },
+        setSatellite(map, enabled) {
+          const TileLayer = window.AMap?.TileLayer;
+          let layers = map.__redPandaLayers;
+          if (!layers) {
+            layers = {
+              enabled: false,
+              satellite: typeof TileLayer?.Satellite === 'function' ? new TileLayer.Satellite() : null,
+              roadNet: typeof TileLayer?.RoadNet === 'function' ? new TileLayer.RoadNet() : null,
+            };
+            map.__redPandaLayers = layers;
+          }
+          if (layers.enabled === enabled) return;
+          layers.enabled = enabled;
+          [layers.satellite, layers.roadNet].forEach((layer) => {
+            if (!layer) return;
+            if (enabled) map.add(layer);
+            else map.remove(layer);
+          });
+        },
         center(map) {
           const c = map.getCenter();
           return { lat: c.getLat(), lng: c.getLng() };
@@ -7320,6 +7349,11 @@
           map.addListener('idle', onMove);
           return map;
         },
+        setSatellite(map, enabled) {
+          const maps = window.google?.maps;
+          if (!maps?.MapTypeId) return;
+          map.setMapTypeId(enabled ? maps.MapTypeId.HYBRID : maps.MapTypeId.ROADMAP);
+        },
         center(map) {
           const c = map.getCenter();
           return { lat: c.lat(), lng: c.lng() };
@@ -7355,6 +7389,7 @@
     const searchInput = document.getElementById('origin-picker-query');
     const searchResults = document.getElementById('origin-picker-search-results');
     const locateBtn = document.getElementById('origin-picker-locate');
+    const layerBtn = document.getElementById('origin-picker-layer');
     let selectedPoi = null, nearbyPois = [], suppressMove = false, moveTimer = null, searchSeq = 0, nearbySeq = 0;
 
     let switchingProvider = null;
@@ -7390,6 +7425,28 @@
         btn.setAttribute('aria-busy', switching ? 'true' : 'false');
       });
     }
+    function syncMapLayerButton() {
+      if (!layerBtn) return;
+      const satellite = currentMapLayer() === 'satellite';
+      const text = layerBtn.querySelector('.origin-picker-layer-text');
+      layerBtn.classList.toggle('is-satellite', satellite);
+      layerBtn.setAttribute('aria-label', t(satellite ? 'settings.mapLayerSwitchToStandard' : 'settings.mapLayerSwitchToSatellite'));
+      if (text) text.textContent = satellite ? t('settings.mapLayerSatellite') : t('settings.mapLayerStandard');
+    }
+    function applyMapLayer() {
+      if (!tmap || !mapAdapter || typeof mapAdapter.setSatellite !== 'function') return;
+      try { mapAdapter.setSatellite(tmap, currentMapLayer() === 'satellite'); } catch {}
+    }
+    function toggleMapLayer() {
+      const next = currentMapLayer() === 'satellite' ? 'standard' : 'satellite';
+      saveMapLayer(next);
+      syncMapLayerButton();
+      if (tmap && mapAdapter && typeof mapAdapter.setSatellite === 'function') {
+        try { mapAdapter.setSatellite(tmap, next === 'satellite'); }
+        catch { toast(t('settings.mapLayerFailed'), 'error'); return; }
+      }
+      toast(t('settings.mapLayerSwitched', { name: t(next === 'satellite' ? 'settings.mapLayerSatellite' : 'settings.mapLayerStandard') }));
+    }
     function onMapMove() {
       if (suppressMove || switchingProvider) return;
       clearTimeout(moveTimer);
@@ -7401,6 +7458,7 @@
     function createPickerMap() {
       if (!mapEl || !mapAdapter || tmap) return;
       tmap = mapAdapter.create(mapEl, mapAdapter.latLng(39.908823, 116.397470), 16, onMapMove);
+      applyMapLayer();
     }
     function showPickerStatus(message, isError = false) {
       if (!poisEl) return;
@@ -7474,6 +7532,7 @@
       btn.addEventListener('click', () => switchMapProvider(btn.dataset.mapProvider));
     });
     syncMapProviderButtons();
+    syncMapLayerButton();
 
     function applyPickerRatio() {
       if (!pickerBody || !mapWrap || !listPanel) return;
@@ -7722,15 +7781,16 @@
         return true;
       }
       if (e.target.closest('#origin-picker-locate')) { e.preventDefault(); e.stopPropagation(); locateCurrent(true); return true; }
+      if (e.target.closest('#origin-picker-layer')) { e.preventDefault(); e.stopPropagation(); toggleMapLayer(); return true; }
       if (e.target.closest('#origin-picker-confirm')) { e.preventDefault(); e.stopPropagation(); confirmPick(); return true; }
     };
     picker?.addEventListener('click', handlePickerAction);
     picker?.addEventListener('pointerup', handlePickerAction);
     document.addEventListener('click', (e) => {
-      if (picker && !picker.hidden && e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-confirm')) handlePickerAction(e);
+      if (picker && !picker.hidden && e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-layer, #origin-picker-confirm')) handlePickerAction(e);
     }, true);
     document.addEventListener('touchend', (e) => {
-      if (picker && !picker.hidden && e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-confirm')) handlePickerAction(e);
+      if (picker && !picker.hidden && e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-layer, #origin-picker-confirm')) handlePickerAction(e);
     }, { capture: true, passive: false });
 
     searchInput?.addEventListener('input', () => {
