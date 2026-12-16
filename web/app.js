@@ -2809,8 +2809,8 @@
         edge.style.boxShadow = progressY > 0
           ? `0 -8px 26px rgba(0,0,0,${(0.08 + edgeP * 0.12).toFixed(3)})`
           : '';
-        // 进入菜单区时卡片随内容一起淡出；未进入菜单区时始终可见。
-        edge.style.opacity = progressY > 0 ? (inMenuZone ? Number(sideOpacity) : '1') : '0';
+        // 边缘一旦出现就保持可见，直到松手回弹/落位后再由状态控制隐藏。
+        edge.style.opacity = progressY > 0 ? '1' : '0';
       }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
