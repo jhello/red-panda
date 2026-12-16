@@ -2792,9 +2792,12 @@
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = pullP > 0.02 ? `${20 + pullP * 12}px ${20 + pullP * 12}px 0 0` : '';
-        current.style.boxShadow = pullP > 0.02 ? `0 10px 30px rgba(0,0,0,${(0.06 + pullP * 0.06).toFixed(3)})` : '';
-        current.style.background = pullP > 0.02 ? 'var(--paper)' : '';
+        // 到达顶端继续下拖时立即开始渐显圆角矩形卡片边缘（无死区，随下拖进度渐显）
+        const edgeP = Math.min(1, pullP * 2.5);
+        const cardRadius = edgeP * 28;
+        current.style.borderRadius = progressY > 0 ? `${cardRadius.toFixed(2)}px ${cardRadius.toFixed(2)}px 0 0` : '';
+        current.style.boxShadow = progressY > 0 ? `0 8px 24px rgba(0,0,0,${(edgeP * 0.1).toFixed(3)})` : '';
+        current.style.background = progressY > 0 ? 'var(--paper)' : '';
         current.style.overflowY = progressY > 0 ? 'hidden' : '';
         // Top edge was faded (screen-edge-fade mask). As the card is pulled down,
         // make that top fade gradually become solid over 0..10%.
