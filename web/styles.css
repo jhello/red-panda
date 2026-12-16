@@ -2201,6 +2201,9 @@ img.seal {
 .trip-stage[data-pull-zone="menu"] .trip-side-current {
   -webkit-mask-image: none;
   mask-image: none;
+}
+/* 下拖进入菜单区时保持原有内边距，只有松手落到底部后才切换到摘要模式的紧凑内边距。 */
+.trip-stage.menu-mode .trip-side-current {
   padding-top: 8px;
 }
 .trip-peek-card {
