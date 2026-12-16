@@ -1,7 +1,7 @@
 /* global self, caches, fetch */
 'use strict';
 
-const CACHE_VERSION = 'red-panda-shell-v82';
+const CACHE_VERSION = 'red-panda-shell-v83';
 const PRECACHE_URLS = [
   './',
   './index.html',

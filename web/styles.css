@@ -1862,10 +1862,15 @@ img.seal {
 
 
 /* ===== Trip stage (current/past/future) ===== */
+.trip-screen {
+  min-height: 100dvh;
+}
 .trip-screen .trip-page {
+  margin-top: calc(-1 * var(--top-inset));
   padding: 0;
   overflow: hidden;
   height: 100dvh;
+  min-height: 100dvh;
 }
 .trip-stage {
   position: relative;
