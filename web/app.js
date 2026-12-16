@@ -2692,6 +2692,7 @@
     const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease, height .32s ease, clip-path .32s ease, border-color .2s ease`;
     let scrollMomentumRaf = 0;
     let scrollMomentumSide = null;
+    let pullAnchorY = 0;
 
     function setDeleteReveal(progress) {
       const reveal = document.getElementById('trip-delete-reveal');
@@ -2755,20 +2756,20 @@
       const menu = stage.querySelector('.trip-menu-layer');
       const progressY = Math.max(0, dy);
       // Zones (by pull-down distance):
-      // 0..10%  : shrink 1 -> 0.5, top fade becomes solid; NO horizontal follow.
-      // 10..20% : keep scale 0.5, fully opaque, horizontal follow enabled.
-      // >20%    : keep scale 0.5, all trips fade out gradually, menu reveals;
+      // 0..5%   : shrink 1 -> 0.5, top fade becomes solid; NO horizontal follow.
+      // 5..10%  : keep scale 0.5, fully opaque, horizontal follow enabled.
+      // >10%    : keep scale 0.5, all trips fade out gradually, menu reveals;
       //           horizontal follow continues, on release auto-fall to menu.
-      const pullP = Math.min(progressY / Math.max(1, h * 0.1), 1);
+      const pullP = Math.min(progressY / Math.max(1, h * 0.05), 1);
       const scale = 1 - pullP * 0.5;
-      const inSwitchZone = progressY > h * 0.1 && progressY <= h * 0.2;
-      const inMenuZone = progressY > h * 0.2;
-      const menuP = inMenuZone ? Math.min((progressY - h * 0.2) / Math.max(1, h * 0.18), 1) : 0;
+      const inSwitchZone = progressY > h * 0.05 && progressY <= h * 0.1;
+      const inMenuZone = progressY > h * 0.1;
+      const menuP = inMenuZone ? Math.min((progressY - h * 0.1) / Math.max(1, h * 0.18), 1) : 0;
       // 从第一个像素起就标记下拉状态，避免 syncScreenFade 把顶部渐隐遮罩加回来。
       if (progressY > 0) stage.dataset.pullZone = inMenuZone ? 'menu' : (inSwitchZone ? 'switch' : 'shrink');
       else delete stage.dataset.pullZone;
-      // 仅 0..10% 区间禁用水平跟随；达到 10% 后一直跟随手指，包括 >20% 的菜单区。
-      const effectiveDx = progressY <= h * 0.1 ? 0 : dx;
+      // 仅 0..5% 区间禁用水平跟随；达到 5% 后一直跟随手指，包括 >10% 的菜单区。
+      const effectiveDx = progressY <= h * 0.05 ? 0 : dx;
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
@@ -2781,8 +2782,10 @@
       // Every panel shrinks in both axes and moves down together; aspect ratio + heights stay synced.
       // In menu zone, cap the fall so the card settles toward the bottom peek position (not off-screen).
       const maxPullY = Math.max(0, h - getPeekHeight());
-      const visualY = inMenuZone ? Math.min(progressY, maxPullY) : progressY;
-      const verticalTransform = progressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
+      const visualProgressY = inMenuZone ? Math.min(progressY, maxPullY) : progressY;
+      // 补偿缩放带来的锚点漂移：让手指按下位置的内容在竖直方向始终跟手。
+      const visualY = visualProgressY > 0 ? (pullAnchorY * (1 - scale) + visualProgressY) : 0;
+      const verticalTransform = visualProgressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
       // >20%: all trips gradually become transparent to reveal menu behind.
       const sideOpacity = inMenuZone ? String(Math.max(0, 1 - menuP)) : (progressY > 0 ? '1' : '');
       for (const [side, canGo] of [[pastSide, canGoPast], [futureSide, canGoFuture]]) {
@@ -2858,7 +2861,7 @@
         current.classList.remove('screen-edge-fade');
       }
       // Side peeks appear in switching zone and menu zone.
-      if (progressY > h * 0.1 && Math.abs(effectiveDx) > 10) stage.classList.add('peek-side');
+      if (progressY > h * 0.05 && Math.abs(effectiveDx) > 10) stage.classList.add('peek-side');
       else stage.classList.remove('peek-side');
     }
 
@@ -3041,6 +3044,8 @@
             // 从顶端直接下拖：保留自然位移，让边缘立即随手指出现。
             gest.dy = Math.max(0, t.clientY - gest.startY);
           }
+          // 记录下拖锚点（屏幕Y）。缩放时用它补偿，使手指下的内容点保持跟手。
+          pullAnchorY = gest.startY;
           // 水平切换从下拖达到 10% 屏幕高度时才开始计算；之前的横向滑移不累积。
           gest.switchBaseX = t.clientX;
           gest.dx = 0;
@@ -3057,15 +3062,16 @@
       }
 
       if (gest.type === 'pull') {
-        // Once pulled down from top, horizontal drag switches neighbor only after 10% pull.
+        // Once pulled down from top, horizontal drag switches neighbor only after 5% pull.
         e.preventDefault();
-        const pullY = Math.max(0, dy);
-        if (pullY <= height() * 0.1) {
-          // 未到 10% 前持续重置水平基准，手指的横向滑移不会累积到卡片位置。
+        // 使用 gest.startY（scroll->pull 切换时会重置为当前手指位置）计算竖向位移。
+        const pullY = Math.max(0, t.clientY - gest.startY);
+        if (pullY <= height() * 0.05) {
+          // 未到 5% 前持续重置水平基准，手指的横向滑移不会累积到卡片位置。
           gest.switchBaseX = t.clientX;
           gest.dx = 0;
         } else {
-          // 到达 10% 后才从当前基准开始计算水平位移，避免突然跳移。
+          // 到达 5% 后才从当前基准开始计算水平位移，避免突然跳移。
           const baseX = Number.isFinite(gest.switchBaseX) ? gest.switchBaseX : t.clientX;
           gest.dx = t.clientX - baseX;
         }
@@ -3139,14 +3145,14 @@
 
       if (type === 'pull') {
         const pullY = Math.max(0, dy);
-        // >20% screen height: auto-fall into menu mode (regardless of horizontal offset).
-        if (isCurrent && pullY > h * 0.2) {
+        // >10% screen height: auto-fall into menu mode (regardless of horizontal offset).
+        if (isCurrent && pullY > h * 0.1) {
           openMenuMode(true);
           return;
         }
-        // 10%..20%: horizontal switching is enabled; decide based on which trip's
+        // 5%..10%: horizontal switching is enabled; decide based on which trip's
         // centerline is closest to the screen centerline at release.
-        if (pullY > h * 0.1) {
+        if (pullY > h * 0.05) {
           // Snap to the trip whose visual center is closest to screen center.
           // At rest current center is screen center (offset 0). Each neighbor is offset by w.
           const offset = dx; // current center offset from screen center
@@ -3171,7 +3177,7 @@
           resetVisual(true);
           return;
         }
-        // 0..10%: no horizontal switching / no menu commit; snap back.
+        // 0..5%: no horizontal switching / no menu commit; snap back.
         resetVisual(true);
       }
     }
