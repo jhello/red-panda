@@ -2758,7 +2758,7 @@
       // 0..10%  : shrink 1 -> 0.5, top fade becomes solid; NO horizontal follow.
       // 10..20% : keep scale 0.5, fully opaque, horizontal follow enabled.
       // >20%    : keep scale 0.5, all trips fade out gradually, menu reveals;
-      //           on release auto-fall to menu.
+      //           horizontal follow continues, on release auto-fall to menu.
       const pullP = Math.min(progressY / Math.max(1, h * 0.1), 1);
       const scale = 1 - pullP * 0.5;
       const inSwitchZone = progressY > h * 0.1 && progressY <= h * 0.2;
@@ -2767,8 +2767,8 @@
       // 从第一个像素起就标记下拉状态，避免 syncScreenFade 把顶部渐隐遮罩加回来。
       if (progressY > 0) stage.dataset.pullZone = inMenuZone ? 'menu' : (inSwitchZone ? 'switch' : 'shrink');
       else delete stage.dataset.pullZone;
-      // Horizontal follow is disabled in 0..10% zone and in >20% menu zone.
-      const effectiveDx = (progressY <= h * 0.1 || inMenuZone) ? 0 : dx;
+      // 仅 0..10% 区间禁用水平跟随；达到 10% 后一直跟随手指，包括 >20% 的菜单区。
+      const effectiveDx = progressY <= h * 0.1 ? 0 : dx;
       // Shrink track horizontally + each panel vertically with the same scale,
       // preserving aspect ratio. Reveal adjacent trips without distortion.
       const trackScaleX = progressY > 0 ? scale : 1;
@@ -2825,28 +2825,23 @@
         current.style.removeProperty('--screen-fade-bottom');
         // 下拖时顶部内容不应被状态栏渐隐遮住，但只在拖动期间临时关闭，松手后由 syncScreenFade 恢复。
         if (progressY > 0) current.classList.remove('screen-edge-fade');
-        // >20%: details fade out, compact title/dates fade in (card itself stays visible as bottom peek).
+        // 下拉过程中始终保持卡片原内容；摘要模式只在松手落到底部后切换。
         const detail = current.querySelector('.trip-detail-body');
         const compact = current.querySelector('.trip-compact-header');
         if (detail) {
-          detail.style.transition = animate ? 'opacity .24s ease' : 'none';
-          detail.style.opacity = inMenuZone ? String(Math.max(0, 1 - menuP * 1.4)) : '1';
-          detail.style.pointerEvents = inMenuZone && menuP > 0.6 ? 'none' : '';
+          detail.style.transition = 'none';
+          detail.style.opacity = '1';
+          detail.style.pointerEvents = '';
         }
         if (compact) {
-          compact.style.transition = animate ? 'opacity .24s ease, transform .24s ease, max-height .24s ease' : 'none';
-          compact.style.opacity = inMenuZone ? String(Math.min(1, menuP * 1.2)) : '0';
-          compact.style.transform = inMenuZone ? `translateY(${(1 - Math.min(1, menuP)) * 8}px)` : 'translateY(8px)';
-          compact.style.maxHeight = inMenuZone ? '150px' : '0px';
+          compact.style.transition = 'none';
+          compact.style.opacity = '0';
+          compact.style.transform = 'translateY(8px)';
+          compact.style.maxHeight = '0px';
           compact.style.pointerEvents = 'none';
         }
-        // Keep current card visible so its compact header can remain as the bottom peek.
         current.style.opacity = progressY > 0 ? '1' : '';
-        // During >20% pull, reduce top/bottom padding so header sits near bottom edge.
-        if (inMenuZone) {
-          current.style.paddingTop = `${Math.max(4, 12 * (1 - menuP))}px`;
-          current.style.paddingBottom = '0px';
-        } else if (progressY > 0) {
+        if (progressY > 0) {
           current.style.paddingTop = '';
           current.style.paddingBottom = '';
         }
