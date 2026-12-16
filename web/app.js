@@ -2852,9 +2852,8 @@
         }
       }
       if (menu && isCurrent) {
-        menu.style.opacity = String(menuP);
-        menu.style.transform = `translateY(${(-10 + 10 * menuP)}px) scale(${0.98 + 0.02 * menuP})`;
-        if (menuP > 0.02) stage.classList.add('show-menu');
+        // 卡片一开始下移就把菜单按钮放到卡片下方，露出完全由卡片位置决定，不做渐显渐隐。
+        if (progressY > 0) stage.classList.add('show-menu');
         else stage.classList.remove('show-menu');
       }
       // In menu zone keep current card's top edge visible (no mask fade) so rounded corners show.
@@ -2974,12 +2973,6 @@
         const compact = current.querySelector('.trip-compact-header');
         if (detail) { detail.style.transition = 'opacity .24s ease'; detail.style.opacity = '0'; detail.style.pointerEvents = 'none'; }
         if (compact) { compact.style.transition = 'opacity .24s ease, transform .24s ease, max-height .24s ease'; compact.style.opacity = '1'; compact.style.transform = 'translateY(0)'; compact.style.maxHeight = '150px'; compact.style.pointerEvents = 'none'; }
-      }
-      const menu = stage.querySelector('.trip-menu-layer');
-      if (menu) {
-        menu.style.transition = `opacity .32s ease, transform .32s ${ease}`;
-        menu.style.opacity = '1';
-        menu.style.transform = 'translateY(0) scale(1)';
       }
       delete stage.dataset.pullZone;
     }

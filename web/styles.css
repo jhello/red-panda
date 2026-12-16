@@ -1887,14 +1887,12 @@ img.seal {
   padding: calc(var(--top-inset) + 18px) 20px 16px;
   pointer-events: none;
   opacity: 0;
-  transform: translateY(-10px) scale(0.98);
-  transition: opacity .2s ease, transform .2s ease;
   z-index: 1;
 }
+/* 菜单按钮始终在卡片下方待命：卡片移开即露出，卡片恢复即盖住，不做淡入淡出。 */
 .trip-stage.show-menu .trip-menu-layer,
 .trip-stage.menu-mode .trip-menu-layer {
   opacity: 1;
-  transform: translateY(0) scale(1);
   pointer-events: auto;
 }
 .trip-menu-inner {
