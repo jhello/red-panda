@@ -3210,9 +3210,9 @@
         const ph = peekHeight();
         const w = width();
         const cardRadius = '26px 26px 0 0';
-        const p = Math.min(1, Math.abs(dy) / (h * 0.1));
-        // 整张卡片始终保持满屏高度；上拖超过屏幕高度 10% 即完整恢复，下边缘始终在屏幕外。
-        const y = dy < 0 ? (h - ph) * (1 - p) : (h - ph) + dy * 0.12;
+        const p = Math.min(1, Math.abs(dy) / (h * 0.05));
+        // 1:1 跟随手指竖直位移；上拖超过屏幕高度 5% 松手后自动恢复，下边缘始终在屏幕外。
+        const y = dy < 0 ? Math.max(0, (h - ph) + dy) : (h - ph) + dy * 0.12;
         track.style.transition = 'none';
         track.style.transform = `translateX(${-w}px) scaleX(1)`;
         current.style.transition = 'none';
@@ -3237,7 +3237,7 @@
       };
       const settleMenuPeek = (dy) => {
         const h = height();
-        if (dy < -(h * 0.1)) {
+        if (dy < -(h * 0.05)) {
           closeMenuMode(true);
         } else {
           // Snap back to menu peek.
