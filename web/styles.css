@@ -1974,7 +1974,25 @@ img.seal {
   transform-origin: left center;
   will-change: transform;
 }
+.trip-card-edge {
+  position: absolute;
+  box-sizing: border-box;
+  left: 33.3333%;
+  top: 0;
+  width: 33.3333%;
+  height: 100%;
+  z-index: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: var(--card);
+  opacity: 0;
+  transform-origin: top center;
+  pointer-events: none;
+  will-change: transform, opacity, border-radius, height;
+}
 .trip-side {
+  position: relative;
+  z-index: 1;
   width: 33.3333%;
   min-width: 33.3333%;
   height: 100%;

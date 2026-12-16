@@ -2533,6 +2533,7 @@
             ${tripMenuMarkup(showMenu)}
             <div class="trip-stage-viewport" id="trip-viewport">
               <div class="trip-stage-track" id="trip-track">
+                <div class="trip-card-edge" id="trip-card-edge" aria-hidden="true"></div>
                 <div class="trip-side trip-side-past" id="trip-side-past">
                   ${tripNeighborMarkup(past, 'past')}
                 </div>
@@ -2685,9 +2686,10 @@
     const canGoPast = Boolean(past);
     const canGoFuture = Boolean(future);
     const currentSide = () => document.getElementById('trip-side-current');
+    const cardEdge = () => document.getElementById('trip-card-edge');
     const getPeekHeight = () => Math.max(118, Math.min(146, height() * 0.155));
     const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
-    const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease`;
+    const transformTransition = `transform .32s ${ease}, border-radius .32s ease, opacity .32s ease, box-shadow .32s ease, height .32s ease, clip-path .32s ease, border-color .2s ease`;
     let scrollMomentumRaf = 0;
     let scrollMomentumSide = null;
 
@@ -2762,7 +2764,9 @@
       const inSwitchZone = progressY > h * 0.1 && progressY <= h * 0.2;
       const inMenuZone = progressY > h * 0.2;
       const menuP = inMenuZone ? Math.min((progressY - h * 0.2) / Math.max(1, h * 0.18), 1) : 0;
-      const topInsetPx = Math.max(0, (document.getElementById('app')?.getBoundingClientRect().top || 0));
+      // 从第一个像素起就标记下拉状态，避免 syncScreenFade 把顶部渐隐遮罩加回来。
+      if (progressY > 0) stage.dataset.pullZone = inMenuZone ? 'menu' : (inSwitchZone ? 'switch' : 'shrink');
+      else delete stage.dataset.pullZone;
       // Horizontal follow is disabled in 0..10% zone and in >20% menu zone.
       const effectiveDx = (progressY <= h * 0.1 || inMenuZone) ? 0 : dx;
       // Shrink track horizontally + each panel vertically with the same scale,
@@ -2788,21 +2792,39 @@
         side.style.transformOrigin = 'top center';
         side.style.opacity = progressY > 0 ? sideOpacity : '';
       }
+      // 卡片边缘由独立层绘制：下拖第一像素就有可见的圆角、描边和上方阴影，
+      // 上边缘保留完整水平直线段；不再依赖滚动容器的 mask/clip-path。
+      const edge = cardEdge();
+      if (edge) {
+        const edgeP = Math.min(1, progressY / Math.max(1, h * 0.04));
+        edge.style.transition = animate ? transformTransition : 'none';
+        edge.style.transform = progressY > 0 ? verticalTransform : '';
+        edge.style.transformOrigin = 'top center';
+        edge.style.height = progressY > 0 ? '100%' : '';
+        edge.style.borderColor = progressY > 0 ? 'var(--line-strong)' : '';
+        edge.style.borderRadius = progressY > 0 ? '26px' : '';
+        edge.style.boxShadow = progressY > 0
+          ? `0 -8px 26px rgba(0,0,0,${(0.08 + edgeP * 0.12).toFixed(3)})`
+          : '';
+        // 进入菜单区时卡片随内容一起淡出；未进入菜单区时始终可见。
+        edge.style.opacity = progressY > 0 ? (inMenuZone ? Number(sideOpacity) : '1') : '0';
+      }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
         current.style.transform = verticalTransform;
         current.style.transformOrigin = 'top center';
-        // 到达顶端继续下拖时立即开始渐显圆角矩形卡片边缘（无死区，随下拖进度渐显）
-        const edgeP = Math.min(1, pullP * 2.5);
-        const cardRadius = edgeP * 28;
-        current.style.borderRadius = progressY > 0 ? `${cardRadius.toFixed(2)}px ${cardRadius.toFixed(2)}px 0 0` : '';
-        current.style.boxShadow = progressY > 0 ? `0 8px 24px rgba(0,0,0,${(edgeP * 0.1).toFixed(3)})` : '';
-        current.style.background = progressY > 0 ? 'var(--paper)' : '';
-        current.style.overflowY = progressY > 0 ? 'hidden' : '';
-        // Top edge was faded (screen-edge-fade mask). As the card is pulled down,
-        // make that top fade gradually become solid over 0..10%.
-        if (progressY > 0) current.style.setProperty('--screen-fade-top', `${(topInsetPx * (1 - pullP)).toFixed(2)}px`);
-        else current.style.removeProperty('--screen-fade-top');
+        // 内容容器不再承担卡片边框/背景；保留页面自身的滚动与渐隐行为。
+        current.style.borderRadius = '';
+        current.style.boxShadow = '';
+        current.style.background = '';
+        current.style.overflowY = '';
+        current.style.clipPath = '';
+        current.style.webkitMaskImage = '';
+        current.style.maskImage = '';
+        current.style.removeProperty('--screen-fade-top');
+        current.style.removeProperty('--screen-fade-bottom');
+        // 下拖时顶部内容不应被状态栏渐隐遮住，但只在拖动期间临时关闭，松手后由 syncScreenFade 恢复。
+        if (progressY > 0) current.classList.remove('screen-edge-fade');
         // >20%: details fade out, compact title/dates fade in (card itself stays visible as bottom peek).
         const detail = current.querySelector('.trip-detail-body');
         const compact = current.querySelector('.trip-compact-header');
@@ -2844,16 +2866,26 @@
       // Side peeks appear in switching zone and menu zone.
       if (progressY > h * 0.1 && Math.abs(effectiveDx) > 10) stage.classList.add('peek-side');
       else stage.classList.remove('peek-side');
-      stage.dataset.pullZone = inMenuZone ? 'menu' : (inSwitchZone ? 'switch' : (progressY > 0 ? 'shrink' : ''));
     }
 
     function resetVisual(animate = true) {
       const current = currentSide();
+      const edge = cardEdge();
       const pastSide = document.getElementById('trip-side-past');
       const futureSide = document.getElementById('trip-side-future');
       const menu = stage.querySelector('.trip-menu-layer');
       track.style.transition = animate ? `transform .32s ${ease}` : 'none';
       track.style.transform = `translateX(${-width()}px)`;
+      if (edge) {
+        edge.style.transition = animate ? transformTransition : 'none';
+        edge.style.transform = '';
+        edge.style.transformOrigin = '';
+        edge.style.height = '';
+        edge.style.borderColor = '';
+        edge.style.borderRadius = '';
+        edge.style.boxShadow = '';
+        edge.style.opacity = '0';
+      }
       for (const side of [pastSide, futureSide]) {
         if (!side) continue;
         side.style.transition = animate ? `transform .32s ${ease}, opacity .2s ease` : 'none';
@@ -2871,6 +2903,9 @@
         current.style.opacity = '';
         current.style.paddingTop = '';
         current.style.paddingBottom = '';
+        current.style.clipPath = '';
+        current.style.webkitMaskImage = '';
+        current.style.maskImage = '';
         current.style.removeProperty('--screen-fade-top');
         current.style.removeProperty('--screen-fade-bottom');
         const detail = current.querySelector('.trip-detail-body');
@@ -2882,6 +2917,7 @@
       stage.classList.remove('peek-side');
       stage.classList.remove('show-menu');
       delete stage.dataset.pullZone;
+      syncScreenFade();
     }
 
     function openMenuMode(fromPull = false) {
@@ -2891,14 +2927,27 @@
       stage.classList.remove('peek-side');
       document.body.classList.add('trip-menu-open');
       const current = currentSide();
+      const edge = cardEdge();
       const pastSide = document.getElementById('trip-side-past');
       const futureSide = document.getElementById('trip-side-future');
       const w = width();
       const h = height();
+      const peekY = Math.max(0, h - getPeekHeight());
+      const cardRadius = '26px 26px 0 0';
+      if (edge) {
+        edge.style.transition = transformTransition;
+        edge.style.transform = `translateY(${peekY}px) scaleY(1)`;
+        edge.style.transformOrigin = 'top center';
+        // 整张行程卡片保持满屏高度并下移到屏幕底部，下边缘自然落在屏幕外。
+        edge.style.height = '100%';
+        edge.style.borderColor = 'var(--line-strong)';
+        edge.style.borderRadius = cardRadius;
+        edge.style.boxShadow = '0 -8px 26px rgba(0,0,0,0.18)';
+        edge.style.opacity = '1';
+      }
       track.style.transition = `transform .32s ${ease}`;
       // Restore to full-size card at bottom peek (100% width/height).
       track.style.transform = `translateX(${-w}px) scaleX(1)`;
-      const peekY = h - getPeekHeight();
       for (const side of [pastSide, futureSide]) {
         if (!side) continue;
         side.style.transition = `transform .32s ${ease}, opacity .32s ease`;
@@ -2908,13 +2957,11 @@
       }
       if (current) {
         current.style.transition = transformTransition;
-        // Land at bottom as a full-size (100%) card showing only the top edge/header area.
+        // Land as a full-size card translated to the bottom; only its rounded top edge is visible.
         current.style.transform = `translateY(${peekY}px) scaleY(1)`;
         current.style.transformOrigin = 'top center';
-        current.style.borderRadius = '32px 32px 0 0';
+        current.style.clipPath = '';
         current.style.overflowY = 'hidden';
-        current.style.background = 'var(--paper)';
-        current.style.boxShadow = '0 -8px 28px rgba(0,0,0,0.12)';
         current.style.opacity = '1';
         current.style.setProperty('--screen-fade-top', '0px');
         current.style.setProperty('--screen-fade-bottom', '0px');
@@ -2988,12 +3035,31 @@
 
       if (!gest.type || gest.type === 'scroll') {
         if (adx < 8 && ady < 8) return;
-        if (isCurrent && gest.startedAtTop && dy > 6) {
+        const atTopNow = (side?.scrollTop || 0) <= 1;
+        const canStartPull = isCurrent && (gest.startedAtTop || atTopNow) && dy > 6 && ady >= adx;
+        if (canStartPull && gest.type !== 'pull') {
           // Horizontal switching is only considered after pulling down from top.
+          const switchingFromScroll = gest.type === 'scroll';
           gest.type = 'pull';
+          gest.startedAtTop = true;
+          gest.startScrollTop = side?.scrollTop || 0;
+          if (switchingFromScroll) {
+            // 从滚动切换到下拖：以当前位置为基准，避免累计滚动距离造成跳变。
+            gest.startY = t.clientY;
+            gest.startX = t.clientX;
+            gest.dx = 0;
+            gest.dy = 0;
+          } else {
+            // 从顶端直接下拖：保留自然位移，让边缘立即随手指出现。
+            gest.dy = Math.max(0, t.clientY - gest.startY);
+            gest.dx = dx;
+          }
           stage.dataset.dragging = '1';
           track.style.transition = 'none';
-          if (side) side.style.transition = 'none';
+          if (side) {
+            side.style.transition = 'none';
+            side.scrollTop = gest.startScrollTop;
+          }
         } else if (!gest.type) {
           gest.type = 'scroll';
           stage.dataset.dragging = '1';
@@ -3134,29 +3200,35 @@
       const applyMenuPeekDrag = (dy) => {
         const current = currentSide();
         if (!current) return;
+        const edge = cardEdge();
         const h = height();
         const ph = peekHeight();
         const w = width();
-        if (dy < 0) {
-          const p = Math.min(1, Math.abs(dy) / (h * 0.25));
-          // Card is already full size (100%) at peek; only move it upward, keep size.
-          track.style.transition = 'none';
-          track.style.transform = `translateX(${-w}px) scaleX(1)`;
-          current.style.transition = 'none';
-          current.style.transform = `translateY(${(h - ph) * (1 - p)}px) scaleY(1)`;
-          // Fade details back in a bit while pulling up; compact fades out.
-          const detail = current.querySelector('.trip-detail-body');
-          const compact = current.querySelector('.trip-compact-header');
-          if (detail) { detail.style.opacity = String(Math.min(1, p * 1.2)); }
-          if (compact) { compact.style.opacity = String(Math.max(0, 1 - p * 1.2)); compact.style.maxHeight = '160px'; }
-          current.style.opacity = '1';
-        } else {
-          // Small downward resistance while peeking at bottom.
-          track.style.transition = 'none';
-          track.style.transform = `translateX(${-w}px) scaleX(1)`;
-          current.style.transition = 'none';
-          current.style.transform = `translateY(${(h - ph) + dy * 0.12}px) scaleY(1)`;
+        const cardRadius = '26px 26px 0 0';
+        const p = Math.min(1, Math.abs(dy) / (h * 0.25));
+        // 整张卡片始终保持满屏高度；上拖只是把它移回屏幕，下边缘始终在屏幕外。
+        const y = dy < 0 ? (h - ph) * (1 - p) : (h - ph) + dy * 0.12;
+        track.style.transition = 'none';
+        track.style.transform = `translateX(${-w}px) scaleX(1)`;
+        current.style.transition = 'none';
+        current.style.transform = `translateY(${y}px) scaleY(1)`;
+        current.style.clipPath = '';
+        current.style.overflowY = 'hidden';
+        current.style.opacity = '1';
+        if (edge) {
+          edge.style.transition = 'none';
+          edge.style.transform = `translateY(${y}px) scaleY(1)`;
+          edge.style.height = '100%';
+          edge.style.borderColor = 'var(--line-strong)';
+          edge.style.borderRadius = cardRadius;
+          edge.style.boxShadow = '0 -8px 26px rgba(0,0,0,0.18)';
+          edge.style.opacity = '1';
         }
+        // Fade details back in a bit while pulling up; compact fades out.
+        const detail = current.querySelector('.trip-detail-body');
+        const compact = current.querySelector('.trip-compact-header');
+        if (detail) { detail.style.opacity = String(Math.min(1, p * 1.2)); }
+        if (compact) { compact.style.opacity = String(Math.max(0, 1 - p * 1.2)); compact.style.maxHeight = '160px'; }
       };
       const settleMenuPeek = (dy) => {
         const h = height();
