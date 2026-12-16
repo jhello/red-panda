@@ -3010,6 +3010,7 @@
         type: null,
         startX: t.clientX,
         startY: t.clientY,
+        switchBaseX: t.clientX,
         dx: 0,
         dy: 0,
         startScrollTop,
@@ -3047,13 +3048,14 @@
             // 从滚动切换到下拖：以当前位置为基准，避免累计滚动距离造成跳变。
             gest.startY = t.clientY;
             gest.startX = t.clientX;
-            gest.dx = 0;
             gest.dy = 0;
           } else {
             // 从顶端直接下拖：保留自然位移，让边缘立即随手指出现。
             gest.dy = Math.max(0, t.clientY - gest.startY);
-            gest.dx = dx;
           }
+          // 水平切换从下拖达到 10% 屏幕高度时才开始计算；之前的横向滑移不累积。
+          gest.switchBaseX = t.clientX;
+          gest.dx = 0;
           stage.dataset.dragging = '1';
           track.style.transition = 'none';
           if (side) {
@@ -3067,11 +3069,20 @@
       }
 
       if (gest.type === 'pull') {
-        // Once pulled down from top, horizontal drag switches neighbor (only after 10% pull).
+        // Once pulled down from top, horizontal drag switches neighbor only after 10% pull.
         e.preventDefault();
-        gest.dx = dx;
-        gest.dy = Math.max(0, dy);
-        setTrack(dx, Math.max(0, dy), false);
+        const pullY = Math.max(0, dy);
+        if (pullY <= height() * 0.1) {
+          // 未到 10% 前持续重置水平基准，手指的横向滑移不会累积到卡片位置。
+          gest.switchBaseX = t.clientX;
+          gest.dx = 0;
+        } else {
+          // 到达 10% 后才从当前基准开始计算水平位移，避免突然跳移。
+          const baseX = Number.isFinite(gest.switchBaseX) ? gest.switchBaseX : t.clientX;
+          gest.dx = t.clientX - baseX;
+        }
+        gest.dy = pullY;
+        setTrack(gest.dx, pullY, false);
         return;
       }
 
@@ -3205,8 +3216,8 @@
         const ph = peekHeight();
         const w = width();
         const cardRadius = '26px 26px 0 0';
-        const p = Math.min(1, Math.abs(dy) / (h * 0.25));
-        // 整张卡片始终保持满屏高度；上拖只是把它移回屏幕，下边缘始终在屏幕外。
+        const p = Math.min(1, Math.abs(dy) / (h * 0.1));
+        // 整张卡片始终保持满屏高度；上拖超过屏幕高度 10% 即完整恢复，下边缘始终在屏幕外。
         const y = dy < 0 ? (h - ph) * (1 - p) : (h - ph) + dy * 0.12;
         track.style.transition = 'none';
         track.style.transform = `translateX(${-w}px) scaleX(1)`;
@@ -3232,7 +3243,7 @@
       };
       const settleMenuPeek = (dy) => {
         const h = height();
-        if (dy < -(h * 0.25)) {
+        if (dy < -(h * 0.1)) {
           closeMenuMode(true);
         } else {
           // Snap back to menu peek.
