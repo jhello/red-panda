@@ -2793,7 +2793,10 @@
       const maxPullY = Math.max(0, h - getPeekHeight());
       const visualProgressY = inMenuZone ? Math.min(progressY, maxPullY) : progressY;
       // 补偿缩放带来的锚点漂移：让手指按下位置的内容在竖直方向始终跟手。
-      const visualY = visualProgressY > 0 ? (pullAnchorY * (1 - scale) + visualProgressY) : 0;
+      const rawVisualY = visualProgressY > 0 ? (pullAnchorY * (1 - scale) + visualProgressY) : 0;
+      // 限制整张缩小卡片始终完整留在视口内，避免底边被裁切导致“下边缘没实线”。
+      const maxVisualY = Math.max(0, h * (1 - scale) - 2);
+      const visualY = Math.min(rawVisualY, maxVisualY);
       const verticalTransform = visualProgressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
       // >20%: all trips gradually become transparent to reveal menu behind.
       const sideOpacity = inMenuZone ? String(Math.max(0, 1 - menuP)) : (progressY > 0 ? '1' : '');
