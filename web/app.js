@@ -2799,7 +2799,7 @@
         side.style.transformOrigin = 'top center';
         side.style.opacity = progressY > 0 ? sideOpacity : '';
       }
-      // 卡片边缘由独立层绘制：下拖第一像素就有可见的圆角、描边和上方阴影，
+      // 卡片边缘由独立层绘制：下拖第一像素就有可见的圆角、描边和均匀阴影，
       // 上边缘保留完整水平直线段；不再依赖滚动容器的 mask/clip-path。
       const edge = cardEdge();
       if (edge) {
@@ -2811,7 +2811,7 @@
         edge.style.borderColor = progressY > 0 ? 'var(--line-strong)' : '';
         edge.style.borderRadius = progressY > 0 ? '26px' : '';
         edge.style.boxShadow = progressY > 0
-          ? `0 -8px 26px rgba(0,0,0,${(0.08 + edgeP * 0.12).toFixed(3)})`
+          ? `0 0 18px rgba(0,0,0,${(0.07 + edgeP * 0.09).toFixed(3)})`
           : '';
         // 边缘一旦出现就保持可见，直到松手回弹/落位后再由状态控制隐藏。
         edge.style.opacity = progressY > 0 ? '1' : '0';
@@ -2943,7 +2943,7 @@
         edge.style.height = '100%';
         edge.style.borderColor = 'var(--line-strong)';
         edge.style.borderRadius = cardRadius;
-        edge.style.boxShadow = '0 -8px 26px rgba(0,0,0,0.18)';
+        edge.style.boxShadow = '0 0 18px rgba(0,0,0,0.14)';
         edge.style.opacity = '1';
       }
       track.style.transition = `transform .32s ${ease}`;
@@ -3230,7 +3230,7 @@
           edge.style.height = '100%';
           edge.style.borderColor = 'var(--line-strong)';
           edge.style.borderRadius = cardRadius;
-          edge.style.boxShadow = '0 -8px 26px rgba(0,0,0,0.18)';
+          edge.style.boxShadow = '0 0 18px rgba(0,0,0,0.14)';
           edge.style.opacity = '1';
         }
         // Fade details back in a bit while pulling up; compact fades out.
