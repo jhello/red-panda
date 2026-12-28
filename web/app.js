@@ -2798,7 +2798,7 @@
       // 限制整张缩小卡片始终完整留在视口内，避免底边被导航/屏幕底部裁切导致“下边缘没实线”。
       const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
       const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
-      const bottomInset = navReserve + safeB + 16;
+      const bottomInset = navReserve + safeB + 24;
       const maxVisualY = Math.max(0, h * (1 - scale) - bottomInset);
       const visualY = Math.min(rawVisualY, maxVisualY);
       const verticalTransform = visualProgressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
@@ -2948,18 +2948,14 @@
       const futureSide = document.getElementById('trip-side-future');
       const w = width();
       const h = height();
-      const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
-      const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
-      const bottomInset = navReserve + safeB + 16;
-      const peekH = getPeekHeight();
-      const peekY = Math.max(0, h - bottomInset - peekH);
-      const cardRadius = '26px';
+      const peekY = Math.max(0, h - getPeekHeight());
+      const cardRadius = '26px 26px 0 0';
       if (edge) {
         edge.style.transition = transformTransition;
         edge.style.transform = `translateY(${peekY}px) scaleY(1)`;
         edge.style.transformOrigin = 'top center';
-        // 缩小后停靠时保持完整卡片：四边与四角都有边缘。
-        edge.style.height = `${peekH}px`;
+        // 整张行程卡片保持满屏高度并下移到屏幕底部，下边缘自然落在屏幕外。
+        edge.style.height = '100%';
         edge.style.borderColor = 'var(--line-strong)';
         edge.style.borderRadius = cardRadius;
         edge.style.boxShadow = '0 0 18px rgba(0,0,0,0.14)';
@@ -2974,8 +2970,8 @@
         side.style.transform = `translateY(${peekY}px) scaleY(1)`;
         side.style.transformOrigin = 'top center';
         side.style.opacity = '0';
-        side.style.height = `${peekH}px`;
-        side.style.overflowY = 'hidden';
+        side.style.height = '';
+        side.style.overflowY = '';
       }
       if (current) {
         current.style.transition = transformTransition;
@@ -2984,7 +2980,7 @@
         current.style.transformOrigin = 'top center';
         current.style.clipPath = '';
         current.style.overflowY = 'hidden';
-        current.style.height = `${peekH}px`;
+        current.style.height = '';
         current.style.opacity = '1';
         current.style.setProperty('--screen-fade-top', '0px');
         current.style.setProperty('--screen-fade-bottom', '0px');
@@ -3237,7 +3233,7 @@
         const w = width();
         const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
         const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
-        const bottomInset = navReserve + safeB + 16;
+        const bottomInset = navReserve + safeB + 24;
         const restY = Math.max(0, h - bottomInset - ph);
         const cardRadius = '26px 26px 0 0';
         const p = Math.min(1, Math.abs(dy) / (h * 0.05));
