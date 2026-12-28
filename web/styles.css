@@ -2093,9 +2093,12 @@ img.seal {
   left: 0;
   right: 0;
   bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 12px);
+  height: 104px;
   z-index: 4;
   display: flex;
   justify-content: center;
+  align-items: flex-end;
+  overflow: hidden;
   opacity: 0;
   transform: scale(0.55);
   transform-origin: bottom center;
@@ -2134,6 +2137,9 @@ img.seal {
 .trip-delete-btn.is-holding {
   transform: scale(1.18);
   background: #fff7f6;
+}
+:root[data-theme="dark"] .trip-delete-btn.is-holding {
+  background: #3a2422;
 }
 .trip-delete-icon { position: relative; z-index: 2; display: grid; place-items: center; }
 .trip-delete-progress {
