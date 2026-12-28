@@ -842,6 +842,7 @@
     if (parts[0] === 'border-check') return { name: 'border-check', id: parts[1] || null, query };
     if (parts[0] === 'share') return { name: 'share', id: parts[1] || null, query };
     if (parts[0] === 'notes') return { name: 'notes', id: parts[1] || null, query };
+    if (parts[0] === 'luggage') return { name: 'luggage', id: parts[1] || null, query };
     if (parts[0] === 'recycle-bin') return { name: 'recycle-bin', query };
     return { name: parts[0], query };
   }
@@ -1658,6 +1659,9 @@
       case 'notes':
         renderTripNotes(route.id);
         break;
+      case 'luggage':
+        renderTripLuggage(route.id);
+        break;
       case 'recycle-bin':
         renderRecycleBin();
         break;
@@ -2277,11 +2281,11 @@
     const id = esc(journey.id);
     return `
       <div class="trip-actions" aria-label="${esc(t('trip.menuTitle'))}">
-        <button class="trip-action-btn" type="button" data-action="trip-edit" data-journey-id="${id}">
+        <button class="trip-action-btn" type="button" data-action="trip-luggage" data-journey-id="${id}">
           <span class="trip-action-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" focusable="false"><path d="M4 20h4l10.2-10.2a1 1 0 0 0 0-1.4l-2.6-2.6a1 1 0 0 0-1.4 0L4 16v4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12.5 6.5l5 5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M7 7V5.5A1.5 1.5 0 0 1 8.5 4h7A1.5 1.5 0 0 1 17 5.5V7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="4" y="7" width="16" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 7v13M15 7v13" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
           </span>
-          <span class="trip-action-label">${esc(t('trip.edit'))}</span>
+          <span class="trip-action-label">${esc(t('trip.luggage'))}</span>
         </button>
         <button class="trip-action-btn" type="button" data-action="trip-border-check" data-journey-id="${id}">
           <span class="trip-action-icon" aria-hidden="true">
@@ -5129,13 +5133,13 @@
     if (!navCompact && height > 0) rootStyle.setProperty('--nav-h-expanded', `${height}px`);
   }
 
-  function setNavCompact(compact) {
+  function setNavCompact(compact, targetBtn = null) {
     if (navCompact === compact) return;
     navCompact = compact;
     if (!navHost || navHost.hidden) return;
     const bar = navHost.querySelector('.nav-bar');
     const indicator = navIndicatorEl(bar);
-    const activeBtn = bar?.querySelector('.nav-btn.is-active[data-nav-name]');
+    const activeBtn = targetBtn || bar?.querySelector('.nav-btn.is-active[data-nav-name]');
     const fromRect = indicator && !indicator.classList.contains('is-hidden') ? readRenderedIndicatorRect() : null;
 
     // 先测出目标布局（禁用过渡），再切回起始状态并让 CSS 自己平滑过渡，避免逐帧读写布局造成卡顿。
@@ -5496,6 +5500,24 @@
           <section class="simple-card">
             <p>${esc(t('trip.borderCheckNoTrip'))}</p>
           </section>`}
+        </main>
+      </div>`;
+  }
+
+  async function renderTripLuggage(id) {
+    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    app.innerHTML = `
+      <div class="screen">
+        ${topbar({ title: t('trip.luggageTitle'), back: true })}
+        <main class="page simple-page">
+          <section class="simple-card">
+            <h2>${esc(journey?.name || t('trip.luggageTitle'))}</h2>
+            <p>${esc(t('trip.luggageSub'))}</p>
+          </section>
+          ${journey ? `<section class="simple-card"><div class="simple-kv">
+            <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDestination'))}</span><b>${esc(journeyDestinations(journey) || '—')}</b></div>
+            <div class="simple-kv-row"><span>${esc(t('trip.borderCheckDates'))}</span><b>${esc(fmtDate(journeyRange(journey).depart))} – ${esc(journeyRange(journey).ret ? fmtDate(journeyRange(journey).ret) : '—')}</b></div>
+          </div></section>` : ''}
         </main>
       </div>`;
   }
@@ -8068,15 +8090,16 @@
     const target = event.target.closest('[data-action]');
     if (!target) return;
     if (target.closest('.nav-bar') && navCompact) {
-      // 收缩状态下先展开导航条，展开完成后再执行按钮动作，让背景滑动更丝滑。
+      // 收缩状态下先展开导航条：按钮背景与胶囊同步滑到被点按的按钮，展开后再执行动作。
       const btn = target.closest('[data-action]');
+      const navBtn = target.closest('.nav-btn[data-nav-name]');
       const bar = navHost?.querySelector('.nav-bar');
       let done = false;
       const run = () => {
         if (done) return;
         done = true;
         if (bar) bar.removeEventListener('transitionend', onEnd);
-        // 延一帧，确保展开后的布局已稳定，再触发按钮切换动画。
+        // 延一帧，确保展开后的布局已稳定，再触发按钮动作。
         requestAnimationFrame(() => {
           if (btn && btn.isConnected) btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         });
@@ -8088,7 +8111,12 @@
       };
       if (bar) bar.addEventListener('transitionend', onEnd);
       setTimeout(run, 340);
-      setNavCompact(false);
+      setNavCompact(false, navBtn || null);
+      if (bar && navBtn) {
+        for (const item of bar.querySelectorAll('.nav-btn[data-nav-name]')) {
+          item.classList.toggle('is-active', item === navBtn);
+        }
+      }
       return;
     }
     switch (target.dataset.action) {
@@ -8194,9 +8222,9 @@
         if (id) navigate(`#/journey/${id}`);
         break;
       }
-      case 'trip-edit': {
+      case 'trip-luggage': {
         const id = target.dataset.journeyId;
-        if (id) navigate(`#/journey/${id}?edit=1`);
+        navigate(id ? `#/luggage/${id}` : '#/luggage');
         break;
       }
       case 'trip-border-check': {
