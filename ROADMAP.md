@@ -20,6 +20,14 @@
 - Service Worker 缓存版本升至 `red-panda-shell-v88`。
 - `node --check web/*.js web/js/*.js`、`cd server && node --test`（76/76）、`./scripts/build-android.sh` 通过；已通过无线调试覆盖安装到真机（`ELI AN00`，`adb install -r`，2026-12-16 22:00:13）并启动，用户真机确认手势效果正常。
 
+### 行程列表卡片交互修复（已验证）
+- 行程页「+」按钮简化为直接新建行程。
+- 本地无行程时补齐 5 条示例行程，便于空状态下预览与调试列表交互。
+- 行程卡片缩小时保持页面背景色一致；卡片底边按展开导航高度留白，避免被导航遮挡或露出裁切边缘。
+- 删除按钮揭示区域与行程内容保持卡片间距，揭示高度与间隙同步，避免截断/干涉内容；适配深色模式长按表现。
+- 行程页改为行李入口并同步导航胶囊展开动画。
+- `node --check web/*.js web/js/*.js`、`cd server && node --test`（76/76）通过。
+
 ### 地图选点图层切换（已验证）
 - 常用地址地图选点页右下角定位按钮上方新增图层按钮，可在标准地图与卫星地图之间切换（高德/Google 均支持，偏好保存到本地）；切换时按钮状态与文案同步更新。
 - 修复移动端触摸后 `touchend + click` 重复触发导致图层切换被抵消的问题（按钮动作增加短时去重），并再次真机验证卫星/标准切换生效。
@@ -219,3 +227,4 @@
 - 2026-12-10：相邻行程与当前行程同高度、同步下降。`verticalTransform = translateY(progressY) scaleY(S)` 同时应用到 `.trip-side-past` / `.trip-side-current` / `.trip-side-future`；所有面板 `scaleX(S)` / `scaleY(S)` 同 `S`；`translateY` 相同；rendered height `S*h` 一致；reset 清理；长宽比 / 条件不变。Service Worker `red-panda-shell-v68`。
 - 2026-12-10：加倍下拖缩小量。`scale` 系数 `.55→1.10`，`S=max(.1,1 - shrink*1.1)`；水平 + 垂直 `S` 一致、长宽比 / 同高 / 同步 / 阈值不变；`S` 下限 `.1` 避免翻转；Service Worker `red-panda-shell-v69`。
 - 2026-12-15：修复行程页靠惯性滚到底端后的回弹。根因是 `.trip-side` 底部留白用实时 `--nav-h`：滚到底部时导航收缩（66→58px），padding-bottom 由 78→70px、`scrollHeight` 由 899→891px，浏览器把 `scrollTop` 夹回约 8px；回忆页 `.page.has-nav` 使用稳定的 `--nav-h-expanded` 故无回弹。现 `.trip-side` 改用 `var(--nav-h-expanded, var(--nav-h, 96px))` 预留展开高度，导航收缩不再改变可滚动长度。Service Worker `red-panda-shell-v71`。`node --check web/app.js web/sw.js` 通过；`cd server && node --test` 通过（76/76）；`ELI_AN00` 无线调试真机 CDP 对照：修复前滚到底部 `scrollHeight 899→891`、`scrollTop 117.85→109.85`、`padding-bottom 78→70px`；修复后 `scrollHeight 899` 保持不变、`padding-bottom 78px` 不变、`scrollTop 117.85` 停住不回弹，合成触摸惯性上划复测同样停在底部；`./scripts/build-android.sh` 构建并 `adb install -r` 安装正常，临时 `android:debuggable` 已还原。
+- 2026-12-28：行程列表卡片交互修复收尾（`+` 直接新建行程、本地空行程补 5 条示例、卡片缩小背景/留白一致、删除揭示高度与间距同步、行李入口与导航胶囊展开动画）。`node --check web/*.js web/js/*.js web/sw.js web/config.js web/connection.js` 通过；`cd server && node --test` 通过（76/76）。`scripts/build-android.sh` 调试构建脚本补充 manifest `android:debuggable="true"`（与 debug 签名产物一致）。
