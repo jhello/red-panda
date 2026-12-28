@@ -3334,11 +3334,6 @@
 
   let draftLabelTimer = null;
   let draftLabelActive = false;
-  let createPressStart = null;
-  let createPressTimer = null;
-  let createTapTimer = null;
-  let createLongPressed = false;
-  let lastCreateDownAt = 0;
 
   /** Restore create-button label after temporary draft label. */
   function paintCreateLabel() {
@@ -3357,48 +3352,9 @@
     paintCreateLabel();
   }
 
-  function cancelCreatePress() {
-    if (createPressTimer) {
-      clearTimeout(createPressTimer);
-      createPressTimer = null;
-    }
-    createPressStart = null;
-  }
-
-  function cancelCreateTap() {
-    if (createTapTimer) {
-      clearTimeout(createTapTimer);
-      createTapTimer = null;
-    }
-  }
-
-  /** 长按 / 双击：丢开草稿列表，直接进入全新旅程草稿页。 */
-  function openFreshDraftPage() {
-    setNavCompact(false);
-    cancelCreateTap();
-    resetDraftLabel();
-    resetPlanState();
-    if (draftOverlayOpen) leaveOverlayTo('#/new');
-    else navigate('#/new');
-  }
-
-  /** 普通单击：有草稿就浮出列表，变回加号后再点则新建，没草稿直接新建。 */
+  /** 单击加号：进入新建行程。 */
   function handleCreateTap() {
     setNavCompact(false);
-    if (draftOverlayOpen) {
-      if (draftLabelActive) {
-        // 「草稿」还亮着时再点一次：收起列表。
-        closeDraftOverlay();
-      } else {
-        // 标签已变回加号：丢开列表，创建全新草稿。
-        openFreshDraftPage();
-      }
-      return;
-    }
-    if (sortedDrafts().length > 0) {
-      openDraftOverlay();
-      return;
-    }
     resetPlanState();
     navigate('#/new');
   }
@@ -8218,8 +8174,7 @@
         break;
       case 'new': {
         if (target.classList.contains('nav-create')) {
-          // 加号由手势逻辑接管（单击 / 双击 / 长按）。这里只兜底键盘触发。
-          if (event.detail === 0) handleCreateTap();
+          handleCreateTap();
           break;
         }
         resetPlanState();
@@ -8526,90 +8481,6 @@
   navHost?.addEventListener('pointerleave', (event) => {
     if (event.pointerType !== 'mouse' || event.buttons === 0) releaseNavBar();
   });
-
-  // ---- 加号手势：单击浮出草稿，双击 / 长按直接新建 ------------------------
-  function navCreateFrom(event) {
-    const el = event.target;
-    return el && typeof el.closest === 'function' ? el.closest('.nav-create') : null;
-  }
-
-  function createPointerPoint(event) {
-    if (event.touches && event.touches[0]) return event.touches[0];
-    if (event.changedTouches && event.changedTouches[0]) return event.changedTouches[0];
-    return event;
-  }
-
-  function onNavCreateDown(event) {
-    if (!navCreateFrom(event)) {
-      // 按下别处就放弃这次加号单击 / 长按，避免随后误浮出草稿列表。
-      cancelCreateTap();
-      cancelCreatePress();
-      lastCreateDownAt = 0;
-      return;
-    }
-    const now = Date.now();
-    const isDouble = now - lastCreateDownAt <= CREATE_DOUBLE_TAP_MS;
-    lastCreateDownAt = now;
-    cancelCreateTap();
-    cancelCreatePress();
-    if (isDouble) {
-      // 第二下按下时立刻改道，草稿列表来不及浮出。
-      createLongPressed = true;
-      openFreshDraftPage();
-      return;
-    }
-    createLongPressed = false;
-    const pt = createPointerPoint(event);
-    createPressStart = { x: pt.clientX, y: pt.clientY };
-    createPressTimer = setTimeout(() => {
-      createPressTimer = null;
-      createPressStart = null;
-      createLongPressed = true;
-      if (navigator.vibrate) {
-        try { navigator.vibrate(12); } catch { /* ignore */ }
-      }
-      openFreshDraftPage();
-    }, CREATE_LONG_PRESS_MS);
-  }
-
-  function onNavCreateMove(event) {
-    if (!createPressStart) return;
-    const pt = createPointerPoint(event);
-    if (Math.abs(pt.clientX - createPressStart.x) > 12 || Math.abs(pt.clientY - createPressStart.y) > 12) {
-      // 手指滑动不当成长按，也不当成单击。
-      cancelCreatePress();
-      createLongPressed = true;
-    }
-  }
-
-  function onNavCreateUp() {
-    if (!createPressStart && !createLongPressed) return;
-    cancelCreatePress();
-    if (createLongPressed) return;
-    // 稍等一下，确认不是双击的第一下。
-    cancelCreateTap();
-    createTapTimer = setTimeout(() => {
-      createTapTimer = null;
-      handleCreateTap();
-    }, CREATE_DOUBLE_TAP_MS);
-  }
-
-  document.addEventListener('pointerdown', onNavCreateDown);
-  document.addEventListener('pointermove', onNavCreateMove);
-  document.addEventListener('pointerup', onNavCreateUp);
-  document.addEventListener('pointercancel', onNavCreateUp);
-  navHost?.addEventListener('contextmenu', (event) => {
-    if (navCreateFrom(event)) event.preventDefault();
-  });
-  // 指针点击交给上面的计时器处理，避免第一下先把草稿列表浮出来。
-  navHost?.addEventListener(
-    'click',
-    (event) => {
-      if (!navCreateFrom(event)) return;
-      event.stopImmediatePropagation();
-    },
-    true,
-  );
 
   // 草稿浮层在 #app 之外，列表里的打开 / 展开 / 删除都要能触发动作。
   overlayHost?.addEventListener('click', handleAction);
