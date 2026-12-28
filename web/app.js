@@ -2702,14 +2702,14 @@
       const reveal = document.getElementById('trip-delete-reveal');
       if (!reveal) return;
       const p = Math.max(0, Math.min(1, Number(progress) || 0));
+      // 间隙与揭示容器同步按同一进度增长，删除按钮只出现在被拉开的空隙里，不与原内容重叠。
+      const revealSpace = 104; // px reserved only while revealing
       reveal.style.opacity = String(p);
-      reveal.style.transform = `scale(${0.55 + p * 0.45})`; // delete key grows gradually
+      reveal.style.height = `${p * revealSpace}px`;
       reveal.style.pointerEvents = p > 0.02 ? 'auto' : 'none';
       reveal.classList.toggle('is-revealing', p > 0.02);
       reveal.classList.toggle('is-revealed', p >= 0.98);
       reveal.setAttribute('aria-hidden', p > 0.02 ? 'false' : 'true');
-      // Open a growing gap at current trip bottom; delete key lives in that gap.
-      const revealSpace = 104; // px reserved only while revealing
       const side = currentSide();
       const stack = side?.querySelector?.('.trip-stack');
       if (stack) stack.style.transform = p > 0 ? `translateY(${-p * revealSpace}px)` : '';
