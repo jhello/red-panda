@@ -2703,7 +2703,8 @@
       if (!reveal) return;
       const p = Math.max(0, Math.min(1, Number(progress) || 0));
       // 间隙与揭示容器同步按同一进度增长，删除按钮只出现在被拉开的空隙里，不与原内容重叠。
-      const revealSpace = 104; // px reserved only while revealing
+      const cardGap = 16; // 与 .trip-stack 卡片间距保持一致
+      const revealSpace = 104 + cardGap; // 按钮区域 + 顶部间距
       const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
       reveal.style.transition = animate ? `opacity .18s ease, height .28s ${ease}` : 'none';
       reveal.style.opacity = String(p);
