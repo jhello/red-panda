@@ -2893,6 +2893,8 @@
         side.style.transform = '';
         side.style.transformOrigin = '';
         side.style.opacity = '';
+        side.style.height = '';
+        side.style.overflowY = '';
       }
       if (current) {
         current.style.transition = animate ? transformTransition : 'none';
@@ -2901,6 +2903,7 @@
         current.style.boxShadow = '';
         current.style.background = '';
         current.style.overflowY = '';
+        current.style.height = '';
         current.style.opacity = '';
         current.style.paddingTop = '';
         current.style.paddingBottom = '';
@@ -2934,13 +2937,14 @@
       const w = width();
       const h = height();
       const peekY = Math.max(0, h - getPeekHeight());
-      const cardRadius = '26px 26px 0 0';
+      const peekH = h - peekY;
+      const cardRadius = '26px';
       if (edge) {
         edge.style.transition = transformTransition;
         edge.style.transform = `translateY(${peekY}px) scaleY(1)`;
         edge.style.transformOrigin = 'top center';
-        // 整张行程卡片保持满屏高度并下移到屏幕底部，下边缘自然落在屏幕外。
-        edge.style.height = '100%';
+        // 缩小后停靠时保持完整卡片：四边与四角都有边缘。
+        edge.style.height = `${peekH}px`;
         edge.style.borderColor = 'var(--line-strong)';
         edge.style.borderRadius = cardRadius;
         edge.style.boxShadow = '0 0 18px rgba(0,0,0,0.14)';
@@ -2955,6 +2959,8 @@
         side.style.transform = `translateY(${peekY}px) scaleY(1)`;
         side.style.transformOrigin = 'top center';
         side.style.opacity = '0';
+        side.style.height = `${peekH}px`;
+        side.style.overflowY = 'hidden';
       }
       if (current) {
         current.style.transition = transformTransition;
@@ -2963,6 +2969,7 @@
         current.style.transformOrigin = 'top center';
         current.style.clipPath = '';
         current.style.overflowY = 'hidden';
+        current.style.height = `${peekH}px`;
         current.style.opacity = '1';
         current.style.setProperty('--screen-fade-top', '0px');
         current.style.setProperty('--screen-fade-bottom', '0px');
@@ -3223,7 +3230,11 @@
         current.style.transform = `translateY(${y}px) scaleY(1)`;
         current.style.clipPath = '';
         current.style.overflowY = 'hidden';
+        current.style.height = '100%';
         current.style.opacity = '1';
+        for (const side of [document.getElementById('trip-side-past'), document.getElementById('trip-side-future')]) {
+          if (side) { side.style.height = '100%'; side.style.overflowY = ''; }
+        }
         if (edge) {
           edge.style.transition = 'none';
           edge.style.transform = `translateY(${y}px) scaleY(1)`;
