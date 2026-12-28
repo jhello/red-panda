@@ -286,9 +286,38 @@
       const p = url.pathname;
       const body = options.body || {};
 
+      async function seedJourneysIfEmpty() {
+        const existing = await storeAll('journeys');
+        if (existing.length > 0) return;
+        const now = new Date();
+        const day = (offset) => {
+          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 9, 0, 0);
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        };
+        const seeds = [
+          { name: '北京秋日行', description: '故宫、胡同和烤鸭。', destination: '北京', departOffset: -88, returnOffset: -84 },
+          { name: '上海周末', description: '外滩散步，看看展览。', destination: '上海', departOffset: -48, returnOffset: -43 },
+          { name: '深圳两周旅居', description: '一边工作一边看海。', destination: '深圳', departOffset: -6, returnOffset: 8 },
+          { name: '成都新年小旅行', description: '火锅、熊猫和慢生活。', destination: '成都', departOffset: 23, returnOffset: 28 },
+          { name: '杭州春天', description: '西湖边走走。', destination: '杭州', departOffset: 67, returnOffset: 72 },
+        ];
+        for (const seed of seeds) {
+          const journey = buildLocalJourney({
+            name: seed.name,
+            description: seed.description,
+            plan: {
+              items: [{ destination: seed.destination, departTime: day(seed.departOffset), returnTime: day(seed.returnOffset) }],
+            },
+          });
+          await storePut('journeys', journey);
+        }
+      }
+
       if (p === '/api/journeys' && method === 'GET') {
         const includeDeleted = url.searchParams.get('deleted') === '1';
         const onlyDeleted = url.searchParams.get('deletedOnly') === '1';
+        if (!includeDeleted && !onlyDeleted) await seedJourneysIfEmpty();
         let journeys = await storeAll('journeys');
         journeys = journeys.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted ? true : !j.deleted_at));
         journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
