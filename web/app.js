@@ -2794,8 +2794,11 @@
       const visualProgressY = inMenuZone ? Math.min(progressY, maxPullY) : progressY;
       // 补偿缩放带来的锚点漂移：让手指按下位置的内容在竖直方向始终跟手。
       const rawVisualY = visualProgressY > 0 ? (pullAnchorY * (1 - scale) + visualProgressY) : 0;
-      // 限制整张缩小卡片始终完整留在视口内，避免底边被裁切导致“下边缘没实线”。
-      const maxVisualY = Math.max(0, h * (1 - scale) - 2);
+      // 限制整张缩小卡片始终完整留在视口内，避免底边被导航/屏幕底部裁切导致“下边缘没实线”。
+      const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
+      const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
+      const bottomInset = navReserve + safeB + 12;
+      const maxVisualY = Math.max(0, h * (1 - scale) - bottomInset);
       const visualY = Math.min(rawVisualY, maxVisualY);
       const verticalTransform = visualProgressY > 0 ? `translateY(${visualY}px) scaleY(${scale})` : '';
       // >20%: all trips gradually become transparent to reveal menu behind.
@@ -2944,8 +2947,11 @@
       const futureSide = document.getElementById('trip-side-future');
       const w = width();
       const h = height();
-      const peekY = Math.max(0, h - getPeekHeight());
-      const peekH = h - peekY;
+      const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
+      const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
+      const bottomInset = navReserve + safeB + 12;
+      const peekH = getPeekHeight();
+      const peekY = Math.max(0, h - bottomInset - peekH);
       const cardRadius = '26px';
       if (edge) {
         edge.style.transition = transformTransition;
@@ -3228,10 +3234,14 @@
         const h = height();
         const ph = peekHeight();
         const w = width();
+        const navReserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav-h-expanded')) || 96;
+        const safeB = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom')) || 0;
+        const bottomInset = navReserve + safeB + 12;
+        const restY = Math.max(0, h - bottomInset - ph);
         const cardRadius = '26px 26px 0 0';
         const p = Math.min(1, Math.abs(dy) / (h * 0.05));
-        // 1:1 跟随手指竖直位移；上拖超过屏幕高度 5% 松手后自动恢复，下边缘始终在屏幕外。
-        const y = dy < 0 ? Math.max(0, (h - ph) + dy) : (h - ph) + dy * 0.12;
+        // 1:1 跟随手指竖直位移；上拖超过屏幕高度 5% 松手后自动恢复。
+        const y = dy < 0 ? Math.max(0, restY + dy) : restY + dy * 0.12;
         track.style.transition = 'none';
         track.style.transform = `translateX(${-w}px) scaleX(1)`;
         current.style.transition = 'none';
