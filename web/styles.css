@@ -1987,7 +1987,7 @@ img.seal {
   z-index: 0;
   border: 1px solid transparent;
   border-radius: 0;
-  background: var(--card);
+  background: var(--paper);
   opacity: 0;
   transform-origin: top center;
   pointer-events: none;
