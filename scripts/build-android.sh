@@ -65,7 +65,8 @@ fs.writeFileSync(file, `window.REDPANDA_CONFIG = ${JSON.stringify({ defaultServe
 ' "$DEFAULT_SERVER" "$OUT_DIR/assets/www/config.js"
 
 # aapt2 needs a package attribute; AGP 9 wants it out of the source manifest.
-sed 's/<manifest /<manifest package="com.redpanda.app" /' \
+sed -e 's/<manifest /<manifest package="com.redpanda.app" /' \
+    -e 's/<application/<application android:debuggable="true"/' \
   "$APP_DIR/AndroidManifest.xml" > "$OUT_DIR/AndroidManifest.xml"
 
 echo "==> 编译资源"
