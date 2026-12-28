@@ -2698,12 +2698,14 @@
     let scrollMomentumSide = null;
     let pullAnchorY = 0;
 
-    function setDeleteReveal(progress) {
+    function setDeleteReveal(progress, animate = false) {
       const reveal = document.getElementById('trip-delete-reveal');
       if (!reveal) return;
       const p = Math.max(0, Math.min(1, Number(progress) || 0));
       // 间隙与揭示容器同步按同一进度增长，删除按钮只出现在被拉开的空隙里，不与原内容重叠。
       const revealSpace = 104; // px reserved only while revealing
+      const ease = 'cubic-bezier(0.22, 0.61, 0.36, 1)';
+      reveal.style.transition = animate ? `opacity .18s ease, height .28s ${ease}` : 'none';
       reveal.style.opacity = String(p);
       reveal.style.height = `${p * revealSpace}px`;
       reveal.style.pointerEvents = p > 0.02 ? 'auto' : 'none';
@@ -2712,7 +2714,10 @@
       reveal.setAttribute('aria-hidden', p > 0.02 ? 'false' : 'true');
       const side = currentSide();
       const stack = side?.querySelector?.('.trip-stack');
-      if (stack) stack.style.transform = p > 0 ? `translateY(${-p * revealSpace}px)` : '';
+      if (stack) {
+        stack.style.transition = animate ? `transform .28s ${ease}` : 'none';
+        stack.style.transform = p > 0 ? `translateY(${-p * revealSpace}px)` : '';
+      }
     }
 
     function cancelMomentumScroll() {
@@ -3023,7 +3028,7 @@
         scrollVelocity: 0, // scrollTop px/ms
         deleteReveal: 0,
       };
-      setDeleteReveal(0);
+      setDeleteReveal(0, true);
     }, { passive: false });
 
     viewport.addEventListener('touchmove', (e) => {
@@ -3142,12 +3147,12 @@
         // otherwise current trip snaps back and delete hides together.
         if (isCurrent && deleteReveal > 0 && deleteReveal < 1) {
           cancelMomentumScroll();
-          setDeleteReveal(0);
+          setDeleteReveal(0, true);
           return;
         }
         if (isCurrent && deleteReveal >= 1) {
           cancelMomentumScroll();
-          setDeleteReveal(1);
+          setDeleteReveal(1, true);
           return;
         }
         momentumScroll(side, scrollVelocity);
@@ -3204,7 +3209,7 @@
       gest = null;
       stage.dataset.dragging = '0';
       cancelMomentumScroll();
-      setDeleteReveal(0);
+      setDeleteReveal(0, true);
       resetVisual(true);
     }, { passive: true });
 
