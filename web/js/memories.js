@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createMemories = function createMemories({
+(window.RedPanda = window.RedPanda || {}).createMemories = function createMemories({
   app, state, ApiError, localRepository, getLocale, t, esc, fmtDate, fmtDay, toast, setBusy,
   navigate, remoteApi, renderInlineConfirm, showInlineConfirm, ensureServer, topbar,
   journeyRange, journeyDestinations, currentPage,
@@ -10,6 +10,7 @@
   /** 回忆列表里的一段行程：名字、时间、已经攒下的回忆。 */
   function memoryJourneyCard(journey, count, thumbs) {
     const { depart, ret } = journeyRange(journey);
+    const countKey = count === 1 ? 'memories.countOne' : 'memories.count';
     const when = depart ? fmtDay(depart) : fmtDay(journey.updated_at);
     const range = ret ? `${fmtDay(depart)} – ${fmtDay(ret)}` : when;
     const preview = thumbs.length
@@ -28,7 +29,7 @@
         </span>
         ${preview}
         <span class="memory-card-count">${
-          count ? t('memories.count', { n: count }) : t('memories.noCount')
+          count ? t(countKey, { n: count }) : t('memories.noCount')
         }</span>
       </button>`;
   }
@@ -40,6 +41,7 @@
 
   /** 回忆页：挑一段走过的行程，给它添上照片、视频和文字。 */
   function renderMemories() {
+    state.memoryJourneyId = null;
     const current = currentPage();
     app.innerHTML = `
       <div class="screen">
@@ -53,12 +55,12 @@
         </main>
       </div>`;
 
-    localRepository.memoryOverview(current)
+    const list = document.getElementById('memory-list');
+    const active = () => current() && Boolean(list?.isConnected);
+    localRepository.memoryOverview(active)
       .then(({ journeys, counts, thumbsByJourney }) => {
-        if (!current()) return;
+        if (!active()) return;
         state.journeys = journeys;
-        const list = document.getElementById('memory-list');
-        if (!list) return;
         if (!journeys.length) {
           list.innerHTML = `
             <div class="empty">
@@ -92,15 +94,12 @@
         });
       })
       .catch((error) => {
-        if (!current()) return;
-        const list = document.getElementById('memory-list');
-        if (list) {
-          list.innerHTML = `
+        if (!active()) return;
+        list.innerHTML = `
             <div class="empty">
               <p>${esc(error.message)}</p>
               <button class="btn ghost" data-action="retry-memories">${t('common.retry')}</button>
             </div>`;
-        }
       });
   }
 

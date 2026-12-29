@@ -46,6 +46,36 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     assert.deepEqual(actual, [true, [404, 404, 404], 1, 404, '杭州', '原记录', 'original']);
   });
 
+  await t.test('行程恢复后再次进回收站，第一次的确认不能删除新回忆', async () => {
+    const result = await run(async () => {
+      const id = 'trip_a';
+      await putRecord('journeys', { id, name: '第一次', deleted_at: '2026-01-01T00:00:00Z' });
+      history.replaceState(null, '', '#/recycle-bin');
+      await renderRecycleBin();
+      const click = action => document.querySelector('[data-action="' + action + '"]').click();
+      click('recycle-delete-forever');
+
+      // Simulate a second tab writing to this account while the prompt stays open.
+      await localRepository.restoreJourney(id);
+      await localRepository.updateJourney(id, { name: '第二次' });
+      await localRepository.createMemory({ journeyId: id, note: '新回忆', blob: new Blob(['new']) });
+      const { journey } = await localRepository.deleteJourney(id);
+      click('inline-confirm-yes');
+      await waitFor(() => toastEl.textContent);
+      const [kept] = await localRepository.storeAll('journeys');
+      const [memory] = await localRepository.storeAll('memories');
+      const saved = [kept?.deleted_at === journey.deleted_at, memory?.note, await memory?.media[0].blob.text()];
+      if (kept) {
+        await renderRecycleBin();
+        click('recycle-delete-forever');
+        click('inline-confirm-yes');
+        await waitFor(() => document.querySelector('#recycle-list .empty'));
+      }
+      return [saved, (await localRepository.storeAll('journeys')).length, (await localRepository.storeAll('memories')).length];
+    });
+    assert.deepEqual(result, [[true, '新回忆', 'new'], 0, 0]);
+  });
+
   await t.test('级联删除中途失败整笔回滚，仅在提交成功后释放媒体链接', async () => {
     const actual = await run(async () => {
       await putRecord('journeys', { id: 'trip_a', name: '杭州' });
@@ -386,6 +416,46 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     });
     assert.deepEqual(actual, [[31, 139], false, ['当前账号'], '编辑后的笔记', '2027-01-04T22:00',
       '2027-01-08T23:59', true, ['更早', '京都'], true, true, true, false]);
+  });
+
+  await t.test('出发已知、返程未定时不会刚出发就显示已结束，旧数据仍按原规则判断', async () => {
+    const status = await run(async () => {
+      const { journey } = await localRepository.createJourney({
+        name: '未定归期',
+        plan: {
+          departDateRange: { start: '2026-12-01' },
+          departTimeRange: { start: '08:00', end: '08:30' },
+          returnDateRange: { uncertain: true },
+          items: [{ destination: '杭州', returnTime: '2026-12-01T08:00' }],
+        },
+      });
+      const before = new Date(2026, 11, 1, 7, 59).getTime();
+      const after = new Date(2026, 11, 1, 8, 1).getTime();
+      const legacy = { depart_time: journey.depart_time };
+      return [journey.return_time, isJourneyFuture(journey, before), isJourneyOngoing(journey, after),
+        journeys.isJourneyPast(journey, after), journeys.isJourneyPast(legacy, after)];
+    });
+    assert.deepEqual(status, ['', true, true, false, true]);
+  });
+
+  await t.test('首页优先展示明确进行中的行程，其次是最近出发且未定归期的行程', async () => {
+    const result = await run(async () => {
+      Date.now = () => new Date(2026, 11, 15, 12).getTime();
+      const open = { returnDateRange: { uncertain: true } };
+      await putRecord('journeys', { id: 1, name: '较早出发', depart_time: '2020-01-01', plan: open });
+      await putRecord('journeys', { id: 2, name: '本月出发', depart_time: '2026-12-02', plan: open });
+      await putRecord('journeys', { id: 3, name: '本周出发', depart_time: '2026-12-14', return_time: '2026-12-18' });
+      history.replaceState(null, '', '#/');
+      const home = async () => {
+        state.journeys = (await localRepository.listJourneys()).journeys;
+        render();
+        return document.getElementById('trip-stage').dataset.anchorId;
+      };
+      const current = await home();
+      await localRepository.deleteJourney(3);
+      return [current, await home()];
+    });
+    assert.deepEqual(result, ['3', '2']);
   });
 
   await t.test('时间控件保留预选项，非法输入不能提交，日期未定时跳过时段', async () => {

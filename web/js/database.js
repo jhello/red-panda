@@ -1,17 +1,19 @@
 'use strict';
 
-(window.RedPanda ||= {}).createDatabase = function createDatabase({
-  app, state, ApiError, t, esc, toast, checkSession, localRepository, currentPage,
+(window.RedPanda = window.RedPanda || {}).createDatabase = function createDatabase({
+  app, state, ApiError, t, esc, toast, checkSession, localRepository, currentPage, applyImportedProfile,
 }) {
   const {
     formatBytes,
     byteSize,
     formatBackupFilename,
     compressedBackup,
+    collectBackup,
     readBackupFile,
     decodeBackupMedia,
+    blobFingerprint,
     checkBackupKeys,
-    mediaForComparison,
+    mergeBackupMedia,
     compareBackupRecords,
     parseBackupEnvelope,
     estimateDeviceStorage,
@@ -28,6 +30,7 @@
   let backupExportInProgress = false;
   let pendingImport = null;
   let importPreparing = null;
+  let importCommitting = null;
 
   function leave() {
     if (pendingImport || importPreparing) databaseStatus = { text: () => '', percent: null, kind: '' };
@@ -38,6 +41,7 @@
 
   function reset() {
     leave();
+    importCommitting = null;
     databaseStatus = { text: () => '', percent: null, kind: '' };
   }
 
@@ -52,9 +56,12 @@
     invalidExtension: 'backup.invalidExtension',
     invalidFile: 'backup.invalidFile',
     readFailed: 'backup.readFailed',
+    mediaUnavailable: 'backup.mediaUnavailable',
     notBackup: 'backup.notBackup',
     incomplete: 'backup.incomplete',
     id_conflict: 'api.idConflict',
+    missing_journey: 'backup.missingJourney',
+    preview_changed: 'backup.previewChanged',
   };
 
   // Wrap a t() call so the status can be regenerated after a locale change.
@@ -133,7 +140,7 @@
     const list = document.getElementById('database-types');
     if (list) {
       list.innerHTML = rows
-        .map((x) => `<div class="database-row"><strong>${esc(x.name)}</strong><span>${x.count} ${t('backup.items')}</span><span>${formatBytes(x.size)}</span></div>`)
+        .map((x) => `<div class="database-row"><strong>${esc(x.name)}</strong><span>${x.count} ${t(x.count === 1 ? 'backup.item' : 'backup.items')}</span><span>${formatBytes(x.size)}</span></div>`)
         .join('');
     }
     document.querySelectorAll('[data-action^="database-sort-"]').forEach((button) => {
@@ -221,7 +228,14 @@
     const settingCount = snapshot.settings.length;
     const mediaTotal = snapshot.types.find(row => row.key === 'media').count;
     const check = () => checkSession(session);
-    const summaryText = () => `${t('backup.exportSuccess')} · ${journeyCount} ${t('backup.journeyUnit')} · ${memoryCount} ${t('backup.memoryUnit')} · ${mediaTotal} ${t('backup.mediaUnit')} · ${settingCount} ${t('backup.settingUnit')}`;
+    const quantity = (n, key) => `${n} ${t(n === 1 ? key + 'One' : key)}`;
+    const summaryText = () => [
+      t('backup.exportSuccess'),
+      quantity(journeyCount, 'backup.journeyUnit'),
+      quantity(memoryCount, 'backup.memoryUnit'),
+      quantity(mediaTotal, 'backup.mediaUnit'),
+      quantity(settingCount, 'backup.settingUnit'),
+    ].join(' · ');
     backupStatus(statusText('backup.exportingJourneys', { done: journeyCount, total: journeyCount }), 8);
     const stream = compressedBackup(snapshot, check, (i, done) => {
       check();
@@ -240,7 +254,7 @@
           // Check the session once more before the file becomes visible.
           await stream.pipeTo(writer, { preventClose: true, preventAbort: true });
         } else {
-          const file = await new Response(stream).blob();
+          const file = await collectBackup(stream);
           check();
           await writer.write(file);
         }
@@ -261,7 +275,7 @@
       check();
       backupStatus(() => `${summaryText()} · ${savedName}`, 100, 'success');
     } else {
-      const file = await new Response(stream).blob();
+      const file = await collectBackup(stream);
       check();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(file);
@@ -276,12 +290,14 @@
   // Stats are recomputed from the plan on every render so a pending review card
   // follows the selected language too.
   function importResults(plan) {
-    return [
+    const results = [
       importStatsText(t('backup.statsJourney'), plan.journeyStats),
       importStatsText(t('backup.statsMemory'), plan.memoryStats),
       importStatsText(t('backup.statsMedia'), plan.mediaStats),
       importStatsText(t('backup.statsSettings'), plan.settingStats),
     ];
+    if (plan.mediaStats.retained) results.push(t('backup.retainedMedia', { n: plan.mediaStats.retained }));
+    return results;
   }
 
   // In-page review card: no native confirm dialog interrupts the user, and
@@ -308,6 +324,19 @@
       </div>`;
   }
 
+  // Keep only what the preview intends to replace. Do not retain a second
+  // set of media Blobs while the user considers the import.
+  function originals(rows, changes, fingerprints) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    return new Map(changes.records.map(({ id }) => {
+      const row = byId.get(id);
+      return [id, {
+        json: JSON.stringify(row),
+        hashes: fingerprints && row?.media?.map(item => fingerprints.get(item.blob) || ''),
+      }];
+    }));
+  }
+
   // Read and compare only. The returned plan is held until the user confirms.
   async function prepareImport(file, current = () => true) {
     const session = state.session;
@@ -317,40 +346,38 @@
       if (!current()) throw new DOMException('Import preview closed', 'AbortError');
     };
     backupStatus(statusText('backup.readingFile', { file: file.name }), 0);
-    const parsed = await parseBackupEnvelope(await readBackupFile(file));
+    const parsed = await parseBackupEnvelope(await readBackupFile(file, { decodeMedia: true, check }));
     check();
     if (!parsed.ok) {
-      if (parsed.errorCode === 'id_conflict') throw backupError('id_conflict');
+      if (parsed.errorCode === 'id_conflict' || parsed.errorCode === 'invalidFile') {
+        throw backupError(parsed.errorCode);
+      }
       if (parsed.errorCode === 'unsupportedVersion') {
         throw localizedError('backup.unsupportedVersion', { version: parsed.version });
       }
       throw localizedError(`backup.${parsed.errorCode}`);
     }
     const { journeys, memories } = parsed.data;
+    if (parsed.data.settings.some(entry => !entry || (typeof entry.id !== 'string' && !Number.isSafeInteger(entry.id)))) {
+      throw backupError('invalidFile');
+    }
     const settings = parsed.data.settings.filter((entry) => entry.id !== 'drafts');
+    const profile = settings.find(entry => entry.id === 'profile');
+    const origins = profile?.usualOrigin;
+    if (origins != null && (!Array.isArray(origins) || origins.some(item =>
+      typeof item !== 'string' && (!item || typeof item !== 'object' || Array.isArray(item))))) {
+      throw backupError('invalidFile');
+    }
     backupStatus(statusText('backup.journeysRead', { n: journeys.length }), 25);
-    const [oldJourneys, oldMemories, oldSettings] = await Promise.all([
-      storeAll('journeys'), storeAll('memories'), storeAll('settings'),
-    ]);
-    check();
-    const keys = {
-      journeys: journeys.map(j => j.id),
-      memories: memories.map(m => m.id),
-      settings: settings.map(s => s.id),
-    };
-    const linked = memories.map(m => m.journeyId).filter(id => id != null);
-    checkBackupKeys(keys.journeys, oldJourneys.map(j => j.id), linked);
-    checkBackupKeys(keys.memories, oldMemories.map(m => m.id));
-    checkBackupKeys(keys.settings, oldSettings.map(s => s.id));
-
     let count = 0;
-    const total = memories.reduce((n, m) => n + (m.media || []).length, 0);
+    const total = memories.reduce((n, m) => {
+      if (m.media != null && !Array.isArray(m.media)) throw backupError('invalidFile');
+      return n + (m.media?.length || 0);
+    }, 0);
     for (let i = 0; i < memories.length; i++) {
-      const media = memories[i].media || [];
-      if (!Array.isArray(media)) throw backupError('invalidFile');
+      const media = memories[i].media ?? [];
       backupStatus(statusText('backup.readingMemories', { i: i + 1, n: memories.length }), 25 + 10 * (i + 1) / memories.length);
       for (let j = 0; j < media.length; j++) {
-        // Replace the Base64 entry so the preview only retains decoded Blobs.
         media[j] = decodeBackupMedia(media[j]);
         count++;
         backupStatus(statusText('backup.readingMedia', { done: count, total }), 35 + 35 * count / total);
@@ -358,32 +385,124 @@
       memories[i].media = media;
     }
     backupStatus(statusText('backup.mediaRead', { c: count, s: settings.length }), 75);
+    const [oldJourneys, oldMemories, oldSettings] = await Promise.all([
+      storeAll('journeys'), storeAll('memories'), storeAll('settings'),
+    ]);
+    check();
+    // Legacy profiles may contain only a nickname. Only an explicit empty
+    // address list can replace a non-empty one with no saved addresses.
+    if (profile && origins == null) {
+      const saved = oldSettings.find(entry => entry.id === 'profile');
+      if (Array.isArray(saved?.usualOrigin)) profile.usualOrigin = saved.usualOrigin;
+    }
+    const keys = {
+      journeys: journeys.map(j => j.id),
+      memories: memories.map(m => m.id),
+      settings: settings.map(s => s.id),
+    };
+    // A partial, older record must not detach a local memory from its trip.
+    const parents = new Map(oldMemories.map(row => [row.id, row.journeyId]));
+    for (const memory of memories) {
+      const parent = parents.get(memory.id);
+      if (memory.journeyId == null && parent != null) memory.journeyId = parent;
+    }
+    const linked = memories.map(m => m.journeyId).filter(id => id != null);
+    checkBackupKeys(keys.journeys, oldJourneys.map(j => j.id), linked);
+    checkBackupKeys(keys.memories, oldMemories.map(m => m.id));
+    checkBackupKeys(keys.settings, oldSettings.map(s => s.id));
+
+    // Legacy references may differ in type. Match them only after rejecting
+    // ambiguous keys, and keep the local row for the confirmation check.
+    const availableJourneys = new Map();
+    if (linked.length) {
+      for (const row of journeys) availableJourneys.set(String(row.id), row);
+      for (const row of oldJourneys) availableJourneys.set(String(row.id), row);
+      for (const id of linked) {
+        if ((typeof id !== 'string' && !Number.isSafeInteger(id)) || !availableJourneys.has(String(id))) {
+          throw backupError('missing_journey');
+        }
+      }
+    }
+
     const fingerprints = new WeakMap();
+    const media = await mergeBackupMedia(memories, oldMemories, fingerprints, check);
+    check();
     const [journeyStats, memoryStats, settingStats] = await Promise.all([
       compareBackupRecords(journeys, oldJourneys),
-      compareBackupRecords(memories, oldMemories, true, fingerprints),
+      compareBackupRecords(memories, oldMemories, true, fingerprints, check),
       compareBackupRecords(settings, oldSettings.filter((entry) => entry.id !== 'drafts')),
     ]);
     check();
     backupStatus(statusText('backup.comparing'), 82);
-    const oldMedia = mediaForComparison(oldMemories);
-    const newMedia = mediaForComparison(memories);
-    const { records: _media, ...mediaStats } = await compareBackupRecords(newMedia, oldMedia, false, fingerprints);
+    const { records: _media, ...mediaStats } = await compareBackupRecords(media.incoming, media.local, false, fingerprints, check);
+    mediaStats.retained = media.retained;
     check();
-    return { session, owner, filename: file.name, keys, linked, journeyStats, memoryStats, settingStats, mediaStats };
+    const before = {
+      journeys: originals(oldJourneys, journeyStats),
+      memories: originals(oldMemories, memoryStats, fingerprints),
+      settings: originals(oldSettings, settingStats),
+    };
+    // Replaced journeys already have a full snapshot. For other parents only
+    // pin identity and trash state, so an unrelated rename can still succeed.
+    const linkedBefore = new Map();
+    for (const { journeyId } of memoryStats.records) {
+      if (journeyId == null) continue;
+      const row = availableJourneys.get(String(journeyId));
+      if (!before.journeys.has(row.id)) linkedBefore.set(row.id, row.deleted_at || null);
+    }
+    return {
+      session, owner, filename: file.name, keys, linked, linkedBefore, before,
+      journeyStats, memoryStats, settingStats, mediaStats,
+    };
+  }
+
+  async function checkPhotos(files, session) {
+    const check = () => checkSession(session);
+    for (let i = 0; i < files.length; i += 2) {
+      await Promise.all(files.slice(i, i + 2).map(async ({ blob, hash }) => {
+        if (await blobFingerprint(blob, check) !== hash) throw backupError('preview_changed');
+      }));
+    }
   }
 
   async function commitImport(plan) {
     checkSession(plan.session);
     if (!state.user || plan.owner !== localDbName()) throw new ApiError(t('api.sessionExpired'), 0, 'session_changed');
     backupStatus(statusText('backup.importing'), 85);
-    await transaction(['journeys', 'memories', 'settings'], 'readwrite', async (tx) => {
-      await Promise.all(Object.entries(plan.keys).map(async ([name, keys]) => {
+    // Keep the byte check and writes atomic. Only request locks for stores
+    // the file uses, including journeys referenced by a memories-only import.
+    const stores = Object.keys(plan.keys).filter(name =>
+      plan.keys[name].length || (name === 'journeys' && plan.linked.length));
+    const mode = stores.some(name => plan.before[name].size) ? 'readwrite' : 'readonly';
+    let importedProfile;
+    if (stores.length) await transaction(stores, mode, async (tx) => {
+      const photos = [];
+      await Promise.all(stores.map(async name => {
         const linked = name === 'journeys' ? plan.linked : [];
-        if (keys.length || linked.length) {
-          checkBackupKeys(keys, await localRepository.recordKeys(tx.objectStore(name)), linked);
+        const store = tx.objectStore(name);
+        const ids = await localRepository.recordKeys(store);
+        checkBackupKeys(plan.keys[name], ids, linked);
+        if (name === 'settings' && plan.keys.settings.includes('profile') && !plan.before.settings.has('profile')) {
+          // Identical at preview: refresh this tab from the live record, not
+          // from a backup that could now be older than another tab's edits.
+          importedProfile = await localRepository.findRecord(store, 'profile');
         }
+        if (name === 'journeys' && plan.linkedBefore.size) {
+          await Promise.all(Array.from(plan.linkedBefore, async ([id, deletedAt]) => {
+            const row = await localRepository.findRecord(store, id);
+            if (row?.id !== id || (row.deleted_at || null) !== deletedAt) throw backupError('preview_changed');
+          }));
+        }
+        const existing = new Set(ids);
+        await Promise.all(Array.from(plan.before[name], async ([id, original]) => {
+          const row = existing.has(id) ? await localRepository.findRecord(store, id) : undefined;
+          if (JSON.stringify(row) !== original.json) throw backupError('preview_changed');
+          original.hashes?.forEach((hash, index) => photos.push({ blob: row.media[index].blob, hash }));
+        }));
       }));
+      if (photos.length) {
+        await localRepository.verifyAttachments(tx, checkPhotos(photos, plan.session));
+      }
       checkSession(plan.session);
       for (const j of plan.journeyStats.records) tx.objectStore('journeys').put(j);
       for (const m of plan.memoryStats.records) tx.objectStore('memories').put(m);
@@ -394,9 +513,11 @@
           ? { ...s, displayName: '', displayNameCustom: false }
           : s;
         tx.objectStore('settings').put(record);
+        if (record.id === 'profile') importedProfile = record;
       }
     });
     checkSession(plan.session);
+    if (importedProfile) applyImportedProfile(importedProfile);
     if (plan.memoryStats.records.length) clearMediaObjectUrls();
     if (pendingImport === plan) renderImportReview(null);
     await refreshDatabaseStats();
@@ -412,7 +533,7 @@
   function handleAction(action) {
     switch (action) {
       case 'backup-export': {
-        if (backupExportInProgress) break;
+        if (backupExportInProgress || importCommitting) break;
         const session = state.session;
         backupExportInProgress = true;
         exportBackup()
@@ -430,8 +551,9 @@
         break;
       }
       case 'import-review-confirm': {
-        if (!pendingImport) break;
+        if (!pendingImport || importCommitting) break;
         const plan = pendingImport;
+        importCommitting = plan;
         renderImportReview(null);
         commitImport(plan)
           .then(() => { if (plan.session === state.session) toast(t('backup.imported')); })
@@ -440,6 +562,9 @@
             const message = () => t('backup.importFailedDetail', { message: backupErrorText(error, 'backup.importFailed') });
             backupStatus(message, null, 'error');
             toast(message(), 'error');
+          })
+          .finally(() => {
+            if (importCommitting === plan) importCommitting = null;
           });
         break;
       }
@@ -466,7 +591,7 @@
       invalidImportFile();
       return;
     }
-    if (importPreparing) return;
+    if (importPreparing || importCommitting) return;
     const session = state.session;
     importPreparing = file;
     const current = () => importPreparing === file && state.session === session;

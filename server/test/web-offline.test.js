@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 import { resolveStaticPath, serveFile } from '../src/static.js';
 import { chrome, openBrowser } from '../test-support/browser.js';
@@ -17,11 +19,11 @@ const options = {
   skip: chrome ? false : '需要 Chrome / Chromium，可通过 CHROME_BIN 指定',
   timeout: 30000,
 };
-const current = 'red-panda-shell-v91';
+const current = 'red-panda-shell-v94';
 const previous = 'red-panda-shell-v90';
 
 async function openSite(t, handle) {
-  const { page, evaluate } = await openBrowser(t);
+  const { browser, page, evaluate } = await openBrowser(t);
   const requests = [];
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -40,9 +42,10 @@ async function openSite(t, handle) {
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
   const waitFor = async expression => {
+    const check = typeof expression === 'function' ? expression : () => evaluate(expression).catch(() => false);
     for (let i = 0; i < 200; i++) {
-      if (await evaluate(expression).catch(() => false)) return;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      if (await check()) return;
+      await wait(25);
     }
     throw new Error('Timed out waiting for ' + expression);
   };
@@ -58,8 +61,212 @@ async function openSite(t, handle) {
     }
     return true;
   })`);
-  return { evaluate, requests, origin, navigate, ready, waitFor };
+  return { browser, page, evaluate, requests, origin, navigate, ready, waitFor };
 }
+
+async function accountSite(t) {
+  const network = { offline: false };
+  const sessions = new Map();
+  const writes = [];
+  const loginFields = [];
+  const site = await openSite(t, (req, res, path, serve) => {
+    if (req.method !== 'GET') writes.push(req.method + ' ' + req.url);
+    if (network.offline) return req.socket.destroy();
+    const reply = data => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (path === '/api/auth/login') {
+      let body = '';
+      req.setEncoding('utf8').on('data', chunk => { body += chunk; }).on('end', () => {
+        const data = JSON.parse(body);
+        loginFields.push(Object.keys(data).sort());
+        const { email } = data;
+        const user = { id: email === 'a@example.test' ? 1 : 2, email };
+        const token = crypto.randomUUID();
+        sessions.set('Bearer ' + token, user);
+        reply({ user, token });
+      });
+      return;
+    }
+    const auth = req.headers.authorization;
+    if (path === '/api/me' && sessions.has(auth)) {
+      const send = () => reply({ user: { ...sessions.get(auth), pendingEmail: 'pending@example.test' } });
+      if (network.holdAccount) network.finishAccount = send;
+      else send();
+      return;
+    }
+    if (path === '/api/auth/logout') return reply({ ok: sessions.delete(auth) });
+    serve();
+  });
+  return { ...site, network, writes, loginFields };
+}
+
+const submitLogin = id => `(() => {
+  const form = document.querySelector('#auth-form');
+  form.email.value = '${id === 1 ? 'a' : 'b'}@example.test';
+  form.password.value = crypto.randomUUID();
+  form.requestSubmit();
+})()`;
+
+test('HTML5 离线记录、下载与恢复备份、重连及换号隔离', options, async t => {
+  const { browser, page, evaluate, requests, navigate, ready, waitFor, network, writes, loginFields } = await accountSite(t);
+  const dir = mkdtempSync(join(webDir, '..', '.tmp', 'web-download-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await browser('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir });
+  const photo = join(webDir, 'icon-192.png');
+  const note = '离线保存的照片';
+  const shown = selector => waitFor(`!!document.querySelector(${JSON.stringify(selector)})`);
+  const click = async selector => {
+    await shown(selector);
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  };
+  const choose = async (selector, file) => {
+    await shown(selector);
+    const { root } = await page('DOM.getDocument');
+    const { nodeId } = await page('DOM.querySelector', { nodeId: root.nodeId, selector });
+    await page('DOM.setFileInputFiles', { nodeId, files: [file] });
+  };
+  const login = async id => {
+    await shown('#auth-form');
+    await evaluate(submitLogin(id));
+    await shown('#trip-stage');
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('red-panda.user')).id"), id);
+  };
+  const settings = async section => {
+    await click('[data-nav-name="me"]');
+    await click('[data-action="settings"]');
+    await click(`[data-section="${section}"]`);
+  };
+  const logout = async () => {
+    await settings('account-security');
+    await click('[data-action="logout"]');
+    await shown('#auth-form');
+  };
+  const back = async hash => {
+    assert.equal(await evaluate('window.__redPandaSystemBack()'), true);
+    await waitFor(`location.hash === '${hash}'`);
+  };
+
+  await navigate('/app/');
+  await ready();
+  await login(1);
+  network.offline = true;
+  const offlineStart = requests.length;
+  await navigate('/app/?offline');
+  assert.equal(await evaluate('!!navigator.serviceWorker.controller'), true);
+  await shown('#trip-stage');
+  await click('[data-nav-name="memories"]');
+  await click('[data-memory-journey]');
+  await choose('#memory-files', photo);
+  await evaluate(`document.querySelector('#memory-note').value = ${JSON.stringify(note)};
+    document.querySelector('#memory-compress').checked = false`);
+  await click('[data-action="memory-save"]');
+  await shown('.memory-grid img');
+  await evaluate('history.back()');
+  await shown('#memory-list img');
+  assert.equal(await evaluate('location.hash'), '#/memories');
+
+  await settings('data');
+  await evaluate('window.showSaveFilePicker = undefined');
+  await click('[data-action="backup-export"]');
+  const downloaded = () => readdirSync(dir).find(name => name.endsWith('.rpd'));
+  await waitFor(downloaded);
+  const file = join(dir, downloaded());
+  const { memories } = JSON.parse(gunzipSync(readFileSync(file)));
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0].note, note);
+  assert.deepEqual(Buffer.from(memories[0].media[0].data, 'base64'), readFileSync(photo));
+
+  // Only the downloaded file should be able to bring back this test memory.
+  await back('#/settings');
+  await back('#/me');
+  await click('[data-nav-name="memories"]');
+  await click('#memory-list img');
+  await click('[data-action="memory-delete"]');
+  await click('[data-action="inline-confirm-yes"]');
+  await shown('#memory-items .empty');
+  await evaluate('history.back()');
+  await shown('[data-memory-journey]');
+  assert.equal(await evaluate('document.querySelectorAll("#memory-list img").length'), 0);
+  await settings('data');
+  await choose('#backup-file', file);
+  await shown('#import-review:not([hidden])');
+  await click('[data-action="import-review-confirm"]');
+  await shown('#database-status[data-kind="success"]');
+  await back('#/settings');
+  await back('#/me');
+  assert.equal(await evaluate('window.__redPandaSystemBack()'), false);
+
+  assert.ok(requests.includes('/api/health', offlineStart));
+  const restoreStart = requests.length;
+  network.offline = false;
+  await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor("JSON.parse(localStorage.getItem('red-panda.user')).pendingEmail === 'pending@example.test'");
+  assert.ok(requests.includes('/api/health', restoreStart) && requests.includes('/api/me', restoreStart));
+  await logout();
+  await login(2);
+  await click('[data-nav-name="memories"]');
+  await shown('[data-memory-journey]');
+  assert.equal(await evaluate('document.querySelectorAll("#memory-list img").length'), 0);
+  await click('[data-memory-journey]');
+  await shown('#memory-items .empty');
+  await back('#/memories');
+  await logout();
+  await login(1);
+  await click('[data-nav-name="memories"]');
+  await click('#memory-list img');
+  await shown('.memory-grid img');
+  assert.equal(await evaluate('document.querySelector(".memory-note").textContent'), note);
+  const restored = await evaluate(`fetch(document.querySelector('.memory-grid img').src)
+    .then(r => r.arrayBuffer()).then(bytes => Array.from(new Uint8Array(bytes)))`);
+  assert.deepEqual(Buffer.from(restored), readFileSync(photo));
+  const signIn = 'POST /api/auth/login';
+  const signOut = 'POST /api/auth/logout';
+  assert.deepEqual(writes, [signIn, signOut, signIn, signOut, signIn]);
+  assert.deepEqual(loginFields, Array(3).fill(['email', 'locale', 'password']));
+  assert.deepEqual([...new Set(requests.filter(path => path.startsWith('/api/')))].sort(),
+    ['/api/auth/login', '/api/auth/logout', '/api/health', '/api/me']);
+});
+
+test('同源标签页换号与退出让旧页失效，迟到的刷新不改变离线登录账号', options, async t => {
+  const { browser, page, evaluate, navigate, ready, waitFor, origin, network } = await accountSite(t);
+  await navigate('/app/');
+  await ready();
+  const { targetInfo: first } = await page('Target.getTargetInfo');
+  const { targetId } = await browser('Target.createTarget', { url: origin + '/app/' });
+  const { sessionId } = await browser('Target.attachToTarget', { targetId, flatten: true });
+  const second = expression => evaluate(expression, sessionId);
+  const signedOut = '!!document.querySelector("#auth-form")';
+  const signedIn = '!!document.querySelector("#trip-stage")?.dataset.anchorId';
+  await waitFor(() => second(signedOut));
+  await browser('Target.activateTarget', { targetId: first.targetId });
+  await evaluate(submitLogin(1));
+  await waitFor(signedIn);
+  const firstTrip = await evaluate('document.querySelector("#trip-stage").dataset.anchorId');
+
+  network.holdAccount = true;
+  await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+  await waitFor(() => !!network.finishAccount);
+  await browser('Target.activateTarget', { targetId });
+  await second(submitLogin(2));
+  await waitFor(() => second(signedIn));
+  const secondTrip = await second('document.querySelector("#trip-stage").dataset.anchorId');
+  assert.notEqual(secondTrip, firstTrip);
+  network.holdAccount = false;
+  network.finishAccount();
+  await browser('Target.activateTarget', { targetId: first.targetId });
+  await waitFor(signedOut);
+  assert.equal(await evaluate('!!document.querySelector("#trip-stage")'), false);
+
+  network.offline = true;
+  await navigate('/app/?second');
+  await waitFor(signedIn);
+  assert.equal(await evaluate('document.querySelector("#trip-stage").dataset.anchorId'), secondTrip);
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('red-panda.user')).id"), 2);
+  await second("location.hash = '#/settings/account-security'");
+  await waitFor(() => second('!!document.querySelector("[data-action=logout]")'));
+  await second('document.querySelector("[data-action=logout]").click()');
+  await waitFor(signedOut);
+  assert.equal(await evaluate("localStorage.getItem('red-panda.user')"), null);
+});
 
 test('真实 Service Worker 安装、离线回退与联网恢复', options, async (t) => {
   let mode = 'online';
@@ -201,6 +408,24 @@ const legacyFiles = {
   `,
 };
 
+function updateWorker(evaluate) {
+  return evaluate(`(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    const found = new Promise(resolve => {
+      registration.addEventListener('updatefound', () => resolve(registration.installing), { once: true });
+    });
+    await registration.update();
+    const worker = registration.installing || await found;
+    return new Promise(resolve => {
+      const check = () => {
+        if (worker.state === 'redundant' || worker.state === 'activated') resolve(worker.state);
+      };
+      worker.addEventListener('statechange', check);
+      check();
+    });
+  })()`);
+}
+
 async function checkUpgrade(t, faults) {
   let phase = 'legacy';
   const modulePath = '/app/js/api.js';
@@ -212,7 +437,7 @@ async function checkUpgrade(t, faults) {
       }).end(legacyFiles[req.url]);
     }
     if (phase === 'offline') return req.socket.destroy();
-    if (phase === 'entry' && req.url === '/app/app.js?v=91') return res.writeHead(404).end();
+    if (phase === 'entry' && req.url === '/app/app.js?v=94') return res.writeHead(404).end();
     if (phase === 'old-html' && ['/app/', '/app/js/storage.js'].includes(pathname)) return res.writeHead(503).end();
     if (phase === 'disconnect' && [modulePath, '/app/app.js'].includes(pathname)) return req.socket.destroy();
     if (phase === 'stale' && ['/app/js/storage.js', '/app/js/sw-register.js'].includes(pathname)) {
@@ -230,21 +455,7 @@ async function checkUpgrade(t, faults) {
   });
   const { evaluate, requests, navigate, ready, waitFor } = site;
   const oldRunning = "document.getElementById('app')?.textContent === 'v90 ready'";
-  const update = () => evaluate(`(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    const found = new Promise(resolve => {
-      registration.addEventListener('updatefound', () => resolve(registration.installing), { once: true });
-    });
-    await registration.update();
-    const worker = registration.installing || await found;
-    return new Promise(resolve => {
-      const check = () => {
-        if (worker.state === 'redundant' || worker.state === 'activated') resolve(worker.state);
-      };
-      worker.addEventListener('statechange', check);
-      check();
-    });
-  })()`);
+  const update = () => updateWorker(evaluate);
 
   await navigate('/app/index.html');
   await ready();
@@ -264,8 +475,8 @@ async function checkUpgrade(t, faults) {
           return (await entry.text()).includes('window.legacyStarts');
         })()`), true, '新脚本不覆盖旧版入口');
       } else {
-        assert.ok(requests.includes('/app/app.js?v=91'));
-        assert.equal(await evaluate(`!!document.querySelector('script[src="app.js?v=91"]')`), true);
+        assert.ok(requests.includes('/app/app.js?v=94'));
+        assert.equal(await evaluate(`!!document.querySelector('script[src="app.js?v=94"]')`), true);
       }
       if (fault === 'stale') {
         assert.ok(requests.includes('/app/js/storage.js') && requests.includes('/app/js/sw-register.js'));
@@ -298,7 +509,7 @@ async function checkUpgrade(t, faults) {
   await navigate('/app/');
   await waitFor("!!document.querySelector('#app .screen')");
   assert.equal(requests.includes(modulePath), false);
-  assert.equal(requests.includes('/app/app.js?v=91'), false);
+  assert.equal(requests.includes('/app/app.js?v=94'), false);
   phase = 'offline';
   await navigate('/app/?installed');
   await waitFor("!!document.querySelector('#app .screen')");
@@ -309,7 +520,7 @@ async function checkUpgrade(t, faults) {
   })()`), true);
 }
 
-test('v90 更新断流或缺少模块时仍能离线重开，v91 安装完整后才切换', options,
+test('v90 更新断流或缺少模块时仍能离线重开，v94 安装完整后才切换', options,
   t => checkUpgrade(t, ['interrupted', 'disconnect', 'missing']));
 
 test('仅版本化入口返回 404 时，旧版仍可启动且恢复联网后能升级', options,
@@ -320,3 +531,101 @@ test('存储和注册脚本返回 503，旧 Worker 返回 200 旧脚本时只启
 
 test('首页和存储脚本同时返回 503 时，旧 HTML 仍能用原入口启动及离线重开', options,
   t => checkUpgrade(t, ['old-html']));
+
+// These versions cached a consistent set of boot files. Give each an
+// observable entry point to detect a partial switch after a failed install.
+async function checkVersionedShell(t, version) {
+  let phase = 'installed';
+  const old = file => readFileSync(join(webDir, file), 'utf8')
+    .replaceAll(current, 'red-panda-shell-v' + version).replaceAll('app.js?v=94', 'app.js?v=' + version);
+  const shell = {
+    '/app/': old('index.html'),
+    '/app/index.html': old('index.html'),
+    '/app/sw.js': old('sw.js'),
+    '/app/app.js': 'window.oldEntry = true;\n' + old('app.js'),
+  };
+  const { navigate, ready, evaluate, waitFor, requests } = await openSite(t, (req, res, pathname, serve) => {
+    if (phase === 'installed' && shell[pathname]) {
+      return res.writeHead(200, {
+        'Content-Type': pathname.endsWith('.js') ? 'text/javascript' : 'text/html',
+        'Cache-Control': 'no-store',
+      }).end(shell[pathname]);
+    }
+    if (phase === 'partial' && pathname === '/app/js/database.js') return res.writeHead(503).end();
+    if (phase === 'offline') return req.socket.destroy();
+    serve();
+  });
+  const readVersion = () => evaluate(`[!!window.oldEntry, document.querySelector('script[src^="app.js"]').getAttribute('src')]`);
+  await navigate('/app/');
+  await ready();
+  await waitFor('!!document.querySelector("#auth-form")');
+  assert.deepEqual(await readVersion(), [true, 'app.js?v=' + version]);
+  phase = 'partial';
+  requests.length = 0;
+  assert.equal(await updateWorker(evaluate), 'redundant');
+  assert.ok(requests.includes('/app/js/database.js'));
+  phase = 'offline';
+  await navigate('/app/?interrupted');
+  await waitFor('!!document.querySelector("#auth-form")');
+  assert.deepEqual(await readVersion(), [true, 'app.js?v=' + version]);
+  phase = 'online';
+  assert.equal(await updateWorker(evaluate), 'activated');
+  phase = 'offline';
+  await navigate('/app/?upgraded');
+  await waitFor('!!document.querySelector("#auth-form")');
+  assert.deepEqual(await readVersion(), [false, 'app.js?v=94']);
+  assert.deepEqual(await evaluate('caches.keys()'), [current]);
+}
+
+for (const version of [91, 92, 93]) {
+  test(`v${version} 整套脚本升级遇到缺件时保留旧入口，恢复后离线启动 v94`, options,
+    t => checkVersionedShell(t, version));
+}
+
+test('v88 旧版升级缺少模块时仍能命中旧缓存重开，无 SW 旧 HTML 也能动态加载拆分脚本', options, async t => {
+  let phase = 'legacy';
+  const v88 = 'red-panda-shell-v88';
+  const v88Files = Object.fromEntries(Object.entries(legacyFiles).map(([url, body]) => [
+    url, body.replaceAll(previous, v88).replaceAll('v90 ready', 'v88 ready'),
+  ]));
+  const preSplitHtml = readFileSync(join(webDir, 'index.html'), 'utf8')
+    .replace(/<script>\s*if \(navigator\.serviceWorker\?\.controller\)[\s\S]*?<\/script>\s*/, '')
+    .replace(/<script src="js\/(?:api|maps|router|session|documents|journeys|memories|drafts|planner|database|auth|settings|navigation|sw-register)\.js"><\/script>\s*/g, '')
+    .replace('app.js?v=94', 'app.js');
+  const site = await openSite(t, (req, res, pathname, serve) => {
+    if (phase === 'legacy' && v88Files[req.url]) {
+      return res.writeHead(200, {
+        'Content-Type': pathname.endsWith('.js') ? 'text/javascript' : 'text/html',
+        'Cache-Control': 'no-store',
+      }).end(v88Files[req.url]);
+    }
+    if (phase === 'missing' && pathname === '/app/js/api.js') return res.writeHead(404).end();
+    if (phase === 'offline') return req.socket.destroy();
+    if (phase === 'nosw' && (pathname === '/app/' || pathname === '/app/index.html')) {
+      return res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(preSplitHtml);
+    }
+    serve();
+  });
+  const { evaluate, navigate, ready, waitFor } = site;
+  const oldRunning = "document.getElementById('app')?.textContent === 'v88 ready'";
+  await navigate('/app/index.html');
+  await ready();
+  assert.equal(await evaluate(oldRunning), true);
+  phase = 'missing';
+  await navigate('/app/');
+  await waitFor(oldRunning);
+  assert.equal(await updateWorker(evaluate), 'redundant');
+  phase = 'offline';
+  await navigate('/app/?retry=v88');
+  await waitFor(oldRunning);
+  phase = 'online';
+  assert.equal(await updateWorker(evaluate), 'activated');
+  assert.deepEqual(await evaluate('caches.keys()'), [current]);
+
+  // Unregister SW and serve a pre-split HTML without controller: app.js must dynamically load split modules.
+  await evaluate(`navigator.serviceWorker.getRegistrations().then(list => Promise.all(list.map(r => r.unregister())))`);
+  phase = 'nosw';
+  await navigate('/app/index.html?nosw=1');
+  await waitFor("!!document.querySelector('#app .screen')");
+  assert.equal(await evaluate('typeof window.RedPanda?.createRouter'), 'function');
+});

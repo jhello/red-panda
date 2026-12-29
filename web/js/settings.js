@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createSettings = function createSettings({
+(window.RedPanda = window.RedPanda || {}).createSettings = function createSettings({
   STORAGE, app, state, localRepository, getLocale, t, themeSwitcher, getRegionPrefs, regionSettingsPanel,
   esc, fmtDate, fmtDay, parseDayLocal, toast, showError, hideError, setBusy, parseRoute, navigate,
   replaceHash, remoteApi, ensureServer, cacheUser, refreshAccountSettings, planner, showInlineConfirm,
@@ -123,6 +123,7 @@
     const session = state.session;
     const current = currentPage();
     const places = (state.journeys || []).filter((journey) => journey.destination || journey.name);
+    const destinationCount = n => t(n === 1 ? 'me.destination' : 'me.destinations', { n });
     const displayName = state.user?.displayName || state.user?.email?.split('@')[0] || t('nav.me');
     const quickIcon = (name) => {
       if (name === 'origin') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.2-5.2-6.2-10.1A6.2 6.2 0 0 1 12 4.7a6.2 6.2 0 0 1 6.2 6.2C18.2 15.8 12 21 12 21Z"/><circle cx="12" cy="10.8" r="2.5"/></svg>';
@@ -130,7 +131,7 @@
       if (name === 'language') return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a14 14 0 0 1 0 17M12 3.5a14 14 0 0 0 0 17"/></svg>';
       return '<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="4.7" cy="9.9" rx="1.9" ry="2.3" transform="rotate(-28 4.7 9.9)"/><ellipse cx="9.2" cy="5.9" rx="1.9" ry="2.4" transform="rotate(-12 9.2 5.9)"/><ellipse cx="14.8" cy="5.9" rx="1.9" ry="2.4" transform="rotate(12 14.8 5.9)"/><ellipse cx="19.3" cy="9.9" rx="1.9" ry="2.3" transform="rotate(28 19.3 9.9)"/><path d="M12 12c-3.1 0-5.2 2.3-5.2 4.8 0 1.8 1.3 3 3 3 1.1 0 1.6-.7 2.2-.7s1.1.7 2.2.7c1.7 0 3-1.2 3-3 0-2.5-2.1-4.8-5.2-4.8Z"/></svg>';
     };
-    app.innerHTML = `<div class="screen me-screen"><header class="me-head"><button type="button" class="me-name-edit" id="me-name-edit">${esc(displayName)}</button></header><main class="page me-page"><div class="me-quick-actions" aria-label="${esc(t('settings.title'))}"><button class="me-quick-action" data-action="settings-section" data-section="origin"><span class="me-quick-icon">${quickIcon('origin')}</span><span class="me-quick-label">${esc(t('settings.originTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="documents"><span class="me-quick-icon">${quickIcon('documents')}</span><span class="me-quick-label">${esc(t('settings.documentsTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="language"><span class="me-quick-icon">${quickIcon('language')}</span><span class="me-quick-label">${esc(t('settings.languageTitle'))}</span></button><button class="me-quick-action" data-action="settings"><span class="me-quick-icon">${quickIcon('settings')}</span><span class="me-quick-label">${esc(t('settings.title'))}</span></button></div><button class="footprint-card" data-action="journeys"><div class="footprint-copy"><strong>${t('me.footprints')}</strong><span id="footprint-count">${places.length} ${t('me.destinations', { n: places.length })}</span></div><div class="footprint-map" id="footprint-map" aria-label="${t('me.worldFootprints')}">${footprintHexMap(places)}</div><p>${t('me.footprintsSub')}</p></button></main></div>`;
+    app.innerHTML = `<div class="screen me-screen"><header class="me-head"><button type="button" class="me-name-edit" id="me-name-edit">${esc(displayName)}</button></header><main class="page me-page"><div class="me-quick-actions" aria-label="${esc(t('settings.title'))}"><button class="me-quick-action" data-action="settings-section" data-section="origin"><span class="me-quick-icon">${quickIcon('origin')}</span><span class="me-quick-label">${esc(t('settings.originTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="documents"><span class="me-quick-icon">${quickIcon('documents')}</span><span class="me-quick-label">${esc(t('settings.documentsTitle'))}</span></button><button class="me-quick-action" data-action="settings-section" data-section="language"><span class="me-quick-icon">${quickIcon('language')}</span><span class="me-quick-label">${esc(t('settings.languageTitle'))}</span></button><button class="me-quick-action" data-action="settings"><span class="me-quick-icon">${quickIcon('settings')}</span><span class="me-quick-label">${esc(t('settings.title'))}</span></button></div><button class="footprint-card" data-action="journeys"><div class="footprint-copy"><strong>${t('me.footprints')}</strong><span id="footprint-count">${destinationCount(places.length)}</span></div><div class="footprint-map" id="footprint-map" aria-label="${t('me.worldFootprints')}">${footprintHexMap(places)}</div><p>${t('me.footprintsSub')}</p></button></main></div>`;
 
     const nameButton = document.getElementById('me-name-edit');
     nameButton?.addEventListener('click', () => {
@@ -197,7 +198,7 @@
       const count = document.getElementById('footprint-count');
       const map = document.getElementById('footprint-map');
       const placesNow = (journeys || []).filter((journey) => journey.destination || journey.name);
-      if (count) count.textContent = `${placesNow.length} ${t('me.destinations', { n: placesNow.length })}`;
+      if (count) count.textContent = destinationCount(placesNow.length);
       if (map) map.innerHTML = footprintHexMap(placesNow);
     }).catch(() => {});
   }
@@ -235,9 +236,18 @@
       if (!armed) { status.hidden = true; return; }
       status.hidden = false;
       status.textContent = t('account.refreshing');
-      try { await refreshAccountSettings({ notify: true }); }
-      catch (error) { if (session === state.session && status.isConnected) toast(error.message, 'error'); }
-      if (status.isConnected) { status.textContent = t('account.refreshed'); settingsTimeout(() => { if (status.isConnected) status.hidden = true; }, 900); }
+      try {
+        await refreshAccountSettings({ notify: true });
+        if (session === state.session && status.isConnected) {
+          status.textContent = t('account.refreshed');
+          settingsTimeout(() => { if (status.isConnected) status.hidden = true; }, 900);
+        }
+      } catch (error) {
+        if (session === state.session && status.isConnected) {
+          status.hidden = true;
+          toast(error.message, 'error');
+        }
+      }
     };
     page.addEventListener('touchend', finish, { passive: true });
     page.addEventListener('touchcancel', finish, { passive: true });
@@ -268,7 +278,7 @@
     const session = state.session;
     const route = parseRoute();
     const section = route.section || '';
-    if (section === 'data') { navigate('#/database'); return; }
+    if (section === 'data') { replaceHash('#/database'); render(); return; }
     if (publicView) {
       const emailChanged = route.query.emailChanged === '1';
       app.innerHTML = `<div class="screen settings-screen"><main class="page settings-page email-result-page"><section class="email-verified-result" role="status"><span class="email-result-check" aria-hidden="true">✓</span><h1>${emailChanged ? t('settings.emailUpdated') : t('settings.title')}</h1><p>${emailChanged ? t('settings.emailUpdatedBody') : t('settings.publicSub')}</p>${emailChanged ? `<p class="email-result-note">${t('settings.returnToApp')}</p>` : ''}<button class="btn primary block" data-action="login">${emailChanged ? t('settings.goSignIn') : t('settings.goLogin')}</button></section></main></div>`;
@@ -386,8 +396,8 @@
         cacheUser(state.user);
         if (!settingsActive()) return;
         emailForm.reset();
-        if (result.pendingEmail) { toast(t('settings.emailSentToast')); renderSettings(); }
-        else { toast(t('settings.emailCancelledToast')); renderSettings(); }
+        if (result.pendingEmail) { toast(t('settings.emailSentToast')); renderSettings({ refreshProfile: false }); }
+        else { toast(t('settings.emailCancelledToast')); renderSettings({ refreshProfile: false }); }
       } catch (error) { if (settingsActive()) showError('email-error', error.message); }
       finally { if (button.isConnected) setBusy(button, false); }
     });
@@ -406,7 +416,7 @@
         cacheUser(state.user);
         if (!settingsActive()) return;
         toast(t('settings.emailResentToast'));
-        renderSettings();
+        renderSettings({ refreshProfile: false });
         restoreScrollPosition(scroll);
       } catch (error) {
         if (settingsActive()) toast(error.message, 'error');
@@ -423,7 +433,7 @@
             Date.parse(state.user.pendingEmailExpiresAt) !== pendingExpiresAt || Date.now() < pendingExpiresAt) return;
         state.user = { ...state.user, pendingEmail: null, pendingEmailExpiresAt: null };
         cacheUser(state.user);
-        if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings();
+        if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings({ refreshProfile: false });
       }, Math.max(1, pendingExpiresAt - Date.now() + 50));
     }
 
@@ -434,7 +444,7 @@
         if (!settingsActive() || state.user?.pendingResetExpiresAt !== resetExpiry || Date.now() < resetExpiresAt) return;
         state.user = { ...state.user, pendingResetExpiresAt: null };
         cacheUser(state.user);
-        if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings();
+        if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings({ refreshProfile: false });
       }, Math.max(1, resetExpiresAt - Date.now() + 50));
     }
 
@@ -505,7 +515,7 @@
           cacheUser(state.user);
           if (!settingsActive()) return;
           toast(t('forgot.sent'));
-          renderSettings();
+          renderSettings({ refreshProfile: false });
           restoreScrollPosition(scroll);
         } catch (error) {
           if (settingsActive()) toast(error.message, 'error');

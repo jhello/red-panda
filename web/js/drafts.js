@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createDrafts = function createDrafts({
+(window.RedPanda = window.RedPanda || {}).createDrafts = function createDrafts({
   overlayHost, navHost, state, updateDraft, t, esc, fmtDate, toast, navigate, navigateTab, isTabHash,
 }) {
   let draftOverlayOpen = false;
@@ -117,7 +117,7 @@
     }
     return `
       <div class="draft-swipe" data-draft-id="${esc(draft.id)}">
-        <button class="draft-swipe-delete" type="button" data-action="plan-draft-expand" data-draft-id="${esc(draft.id)}">
+        <button class="draft-swipe-delete" type="button" data-action="plan-draft-delete" data-draft-id="${esc(draft.id)}">
           ${t('draft.delete')}
         </button>
         <div class="draft-row">
@@ -137,7 +137,7 @@
     if (!btn) return;
     if (draftLabelActive) {
       btn.classList.add('is-draft');
-      btn.textContent = t('draft.title');
+      btn.textContent = t('draft.label');
     } else {
       btn.classList.remove('is-draft');
       btn.innerHTML = '<img class="nav-create-icon" src="./logo.png" alt="" draggable="false">';
@@ -256,6 +256,7 @@
 
   function openDraftOverlay() {
     draftOverlayOpen = true;
+    document.addEventListener('click', onDocumentClick);
     renderDraftOverlay();
     draftLabelActive = true;
     paintCreateLabel();
@@ -266,6 +267,9 @@
     suppressSwipeClick = false;
     draftOverlayOpen = false;
     expandedDraftId = null;
+    document.removeEventListener('click', onDocumentClick);
+    document.removeEventListener('mousemove', onSwipeMove);
+    document.removeEventListener('mouseup', onSwipeEnd);
     resetDraftSwipe();
     resetDraftLabel();
     const veil = document.getElementById('draft-layer');
@@ -452,6 +456,10 @@
       startedOpen: swipe.classList.contains('is-open'),
       reveal: draftSwipeReveal(swipe),
     };
+    if (event.type === 'mousedown') {
+      document.addEventListener('mousemove', onSwipeMove);
+      document.addEventListener('mouseup', onSwipeEnd);
+    }
   }
 
   function onSwipeMove(event) {
@@ -504,6 +512,8 @@
       closeDraftSwipe(el);
       suppressNextClick();
     }
+    document.removeEventListener('mousemove', onSwipeMove);
+    document.removeEventListener('mouseup', onSwipeEnd);
     swipeTracking = null;
   }
 
@@ -512,8 +522,6 @@
   overlayHost?.addEventListener('touchend', onSwipeEnd);
   overlayHost?.addEventListener('touchcancel', onSwipeEnd);
   overlayHost?.addEventListener('mousedown', onSwipeStart);
-  document.addEventListener('mousemove', onSwipeMove);
-  document.addEventListener('mouseup', onSwipeEnd);
 
   overlayHost?.addEventListener(
     'click',
@@ -530,9 +538,9 @@
 
   /**
    * 点空白处收起草稿浮层：展开的草稿先收回列表，否则收起整个浮层。
-   * 浮层浮在任意页面之上，所以这里监听整个文档。
+   * 浮层浮在任意页面之上，仅在浮层打开时监听文档点击。
    */
-  document.addEventListener('click', (event) => {
+  function onDocumentClick(event) {
     if (!draftOverlayOpen) return;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
     const insideList = path.some((node) => {
@@ -567,7 +575,7 @@
       return;
     }
     closeDraftOverlay();
-  });
+  }
 
   return {
     setDrafts(items) { accountDrafts = items; },

@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createJourneys = function createJourneys({
+(window.RedPanda = window.RedPanda || {}).createJourneys = function createJourneys({
   app, state, localRepository, getLocale, t, esc, fmtDate, fmtDay, parseDayLocal, fmtDateTimeSetting,
   toast, showError, hideError, setBusy, parseRoute, navigate, remoteApi, ensureServer, renderInlineConfirm,
   showInlineConfirm, topbar, syncScreenFade, originLabel, bindNavScrollBehavior, currentPage,
@@ -45,6 +45,7 @@
     return Number.isFinite(t) ? t : null;
   }
   function journeyEndMs(journey) {
+    if (journey.plan?.returnDateRange?.uncertain) return null;
     const { depart, ret } = journeyRange(journey);
     const end = ret ? parseDayLocal(ret).getTime() : NaN;
     if (Number.isFinite(end) && (ret.length === 10 || journey.plan?.returnTimeRange?.allDay)) {
@@ -86,9 +87,14 @@
   function pickTrip(journeys) {
     const list = Array.isArray(journeys) ? journeys : [];
     const now = Date.now();
-    const ongoing = list.find((j) => isJourneyOngoing(j, now)) || null;
-    if (ongoing) return { journey: ongoing, status: 'ongoing' };
-    return { journey: null, status: '' };
+    // An older open-ended trip must not hide a trip scheduled for today.
+    let open = null;
+    for (const journey of list) {
+      if (!isJourneyOngoing(journey, now)) continue;
+      if (!journey.plan?.returnDateRange?.uncertain) return { journey, status: 'ongoing' };
+      if (!open || journeyStartMs(journey) > journeyStartMs(open)) open = journey;
+    }
+    return { journey: open, status: open ? 'ongoing' : '' };
   }
   function tripNeighbors(journeys, anchorJourney, now = Date.now()) {
     const sorted = sortJourneysByStart((journeys || []).filter((j) => !j.deleted_at));
@@ -344,6 +350,7 @@
   function disposeTripStage() {
     stageCleanup?.();
     stageCleanup = null;
+    document.body.classList.remove('trip-menu-open');
   }
 
   function renderTripStage({ anchorId = null, mode = 'current', preserveScroll = false } = {}) {
@@ -426,7 +433,7 @@
         if (route.name === 'trip' && String(route.id ?? '') !== String(displayAnchor?.id ?? '')) return;
         if (route.name === 'home' && mode !== 'current') return;
         const stage = document.getElementById('trip-stage');
-        if (!stage || stage.dataset.dragging === '1') return;
+        if (!stage || stage.dataset.dragging === '1' || stage.classList.contains('menu-mode')) return;
         if (stage.dataset.anchorId !== String(displayAnchor?.id ?? '')) return;
         const nextSig = tripStageSig(fresh, displayAnchor?.id ?? null, mode);
         if (stage.dataset.sig === nextSig) {
@@ -490,8 +497,10 @@
         await localRepository.deleteJourney(journey.id);
         if (!btn.isConnected || session !== state.session) return;
         state.journeys = (state.journeys || []).map((j) => String(j.id) === String(journey.id) ? { ...j, deleted_at: new Date().toISOString() } : j);
+        if (String(state.tripAnchorId) === String(journey.id)) state.tripAnchorId = null;
         toast(t('trip.deletedToast'));
         renderTripStage({ anchorId: null, mode: 'current' });
+        bindNavScrollBehavior();
       } catch (error) {
         if (btn.isConnected && session === state.session) toast(error.message, 'error');
         cleanup();
@@ -903,7 +912,10 @@
       if (!gest.type || gest.type === 'scroll') {
         if (adx < 8 && ady < 8) return;
         const atTopNow = (side?.scrollTop || 0) <= 1;
-        const canStartPull = isCurrent && (gest.startedAtTop || atTopNow) && dy > 6 && ady >= adx;
+        // Adjacent cards on the home tab must also allow a swipe back.
+        // The menu and delete gesture remain exclusive to the current card.
+        const canStartPull = (isCurrent || parseRoute().name === 'home') &&
+          (gest.startedAtTop || atTopNow) && dy > 6 && ady >= adx;
         if (canStartPull && gest.type !== 'pull') {
           // Horizontal switching is only considered after pulling down from top.
           const switchingFromScroll = gest.type === 'scroll';
@@ -1046,7 +1058,9 @@
             switchTimer = setTimeout(() => {
               if (!current() || !stage.isConnected) return;
               state.tripAnchorId = String(next.id);
-              renderTripStage({ anchorId: next.id, mode: target });
+              const nextMode = isJourneyOngoing(next) ? 'current' : isJourneyFuture(next) ? 'future' : 'past';
+              renderTripStage({ anchorId: next.id, mode: nextMode });
+              bindNavScrollBehavior();
             }, 280);
             return;
           }
@@ -1346,12 +1360,11 @@
         <div id="delete-confirm" class="inline-confirm-host" hidden></div>
       </div>`;
     renderInlineConfirm();
+    const list = document.getElementById('recycle-list');
     try {
       const { journeys } = await localRepository.listJourneys({ onlyDeleted: true });
-      if (!current()) return;
+      if (!current() || !list?.isConnected) return;
       state.recycleJourneys = journeys;
-      const list = document.getElementById('recycle-list');
-      if (!list) return;
       if (!journeys.length) {
         list.innerHTML = `
           <div class="empty">
@@ -1374,9 +1387,8 @@
           </div>
         </div>`).join('');
     } catch (error) {
-      if (!current()) return;
-      const list = document.getElementById('recycle-list');
-      if (list) list.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
+      if (!current() || !list?.isConnected) return;
+      list.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
     }
   }
 
@@ -1398,14 +1410,13 @@
         </main>
       </div>`;
 
+    const list = document.getElementById('journey-list');
+    const summary = document.getElementById('journey-summary');
     localRepository.listJourneys()
       .then(({ journeys }) => {
-        if (!current()) return;
+        if (!current() || !list?.isConnected) return;
         state.journeys = journeys;
-        const list = document.getElementById('journey-list');
-        const summary = document.getElementById('journey-summary');
-        if (!list) return;
-        if (summary) summary.textContent = t('journeys.count', { n: journeys.length });
+        if (summary) summary.textContent = t(journeys.length === 1 ? 'journeys.countOne' : 'journeys.count', { n: journeys.length });
         if (journeys.length === 0) {
           list.innerHTML = `
             <div class="empty">
@@ -1421,17 +1432,13 @@
         });
       })
       .catch((error) => {
-        if (!current()) return;
-        const list = document.getElementById('journey-list');
-        const summary = document.getElementById('journey-summary');
+        if (!current() || !list?.isConnected) return;
         if (summary) summary.textContent = t('journeys.loadFailed');
-        if (list) {
-          list.innerHTML = `
+        list.innerHTML = `
             <div class="empty">
               <p>${esc(error.message)}</p>
               <button class="btn ghost" data-action="retry-journeys">${t('common.retry')}</button>
             </div>`;
-        }
       });
   }
 
@@ -1585,7 +1592,7 @@
 
             <p class="form-error" id="edit-error" hidden></p>
             <div class="row">
-              <button class="btn ghost" type="button" data-action="cancel-edit">${t('edit.cancel')}</button>
+              <button class="btn ghost" type="button" data-action="cancel-edit">${t('common.cancel')}</button>
               <button class="btn primary" type="submit">${t('edit.save')}</button>
             </div>
           </form>

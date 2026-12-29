@@ -4,7 +4,7 @@
   // 每次加载都使用新名字，避免已离开页面的 SDK 回调命中新页面。
   let mapScriptSeq = 0;
 
-  (window.RedPanda ||= {}).bindOriginPicker = function bindOriginPicker({
+  (window.RedPanda = window.RedPanda || {}).bindOriginPicker = function bindOriginPicker({
     state, session, settingsActive: pageActive, t, esc, STORAGE, MAP_PROVIDERS,
     currentMapProvider, currentMapLayer, saveMapLayer, cacheUser, showError, hideError, toast,
     applyPlanAddressPick, getPlanAddressRequest, cancelPlanAddressPick, localRepository, remoteApi,
@@ -19,14 +19,31 @@
     }
 
     // 常用地址：列表 + 地图选点（仿微信发送位置）
-    const currentOrigins = () => Array.isArray(state.user.usualOrigin) ? [...state.user.usualOrigin] : [];
+    const { originAddress } = window.RedPandaStorage;
+    let displayedOrigins = [];
     const saveOrigins = async (origins) => {
       if (!settingsActive()) return;
-      const { usualOrigin } = await localRepository.saveOrigins(origins);
+      let result;
+      try {
+        result = await localRepository.saveOrigins(origins, displayedOrigins);
+      } catch (err) {
+        if (err.code === 'record_changed' && settingsActive()) {
+          // Repaint from the committed profile so the user can retry offline.
+          const current = await localRepository.readProfileFields();
+          if (!settingsActive()) return;
+          state.user = { ...state.user, ...current };
+          cacheUser(state.user);
+          renderOrigins();
+        }
+        throw err;
+      }
       if (session !== state.session) return;
-      state.user.usualOrigin = usualOrigin || origins;
+      state.user.usualOrigin = result.usualOrigin || origins;
       cacheUser(state.user);
-      if (settingsActive()) renderOrigins();
+      if (settingsActive()) {
+        hideError('origin-error');
+        renderOrigins();
+      }
     };
 
     let openOriginSwipeEl = null;
@@ -78,7 +95,9 @@
       resetOriginSwipe();
       const list = document.getElementById('origin-list');
       if (!list) return;
-      const origins = currentOrigins();
+      // A session refresh can replace state.user without redrawing these rows.
+      displayedOrigins = Array.isArray(state.user.usualOrigin) ? [...state.user.usualOrigin] : [];
+      const origins = displayedOrigins.map(originAddress);
       const selecting = getPlanAddressRequest()?.source === 'frequent';
       const rows = selecting
         ? origins.map((o, i) => `<button type="button" class="origin-select-row" data-origin-select="${i}">
@@ -108,7 +127,7 @@
       if (getPlanAddressRequest()?.source === 'frequent') {
         const select = e.target.closest('[data-origin-select]');
         if (select) {
-          const address = currentOrigins()[Number(select.dataset.originSelect)];
+          const address = originAddress(displayedOrigins[Number(select.dataset.originSelect)]);
           if (address) applyPlanAddressPick(getPlanAddressRequest().kind, 'frequent', address);
         }
         return;
@@ -128,9 +147,12 @@
       const btn = e.target.closest('[data-origin-delete]');
       if (!btn) return;
       const idx = Number(btn.dataset.originDelete);
-      const origins = currentOrigins();
+      const origins = [...displayedOrigins];
       origins.splice(idx, 1);
-      try { await saveOrigins(origins); } catch (err) { if (settingsActive()) showError('origin-error', err.message); }
+      try { await saveOrigins(origins); } catch (err) {
+        if (!settingsActive()) return;
+        showError('origin-error', err.message);
+      }
     });
 
     const originSwipePoint = (event) => {
@@ -284,7 +306,7 @@
     const adapters = {
       amap: {
         async load(version) {
-          if (window.AMap) return;
+          if (typeof window.AMap?.Map === 'function') return;
           const cfg = await mapConfig();
           if (!pickerActive(version)) return;
           if (!cfg.amapKey) throw new Error(t('settings.mapKeyMissing', { name: t('settings.mapAmapFullName') }));
@@ -351,12 +373,19 @@
       },
       google: {
         async load(version) {
-          if (window.google?.maps) return;
+          if (typeof window.google?.maps?.Map === 'function') return;
+          if (typeof window.google?.maps?.importLibrary === 'function') {
+            await window.google.maps.importLibrary('maps');
+            if (typeof window.google?.maps?.Map === 'function') return;
+          }
           const cfg = await mapConfig();
           if (!pickerActive(version)) return;
           if (!cfg.googleKey) throw new Error(t('settings.mapKeyMissing', { name: 'Google Maps' }));
           const callback = `__redpandaGoogleMapsReady_${++mapScriptSeq}`;
           await loadMapScript(`https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(cfg.googleKey)}&v=weekly&loading=async&callback=${callback}`, 'Google Maps', callback);
+          if (typeof window.google?.maps?.Map !== 'function' && typeof window.google?.maps?.importLibrary === 'function') {
+            await window.google.maps.importLibrary('maps');
+          }
         },
         latLng: (lat, lng) => ({ lat, lng }),
         create(el, center, zoom) {
@@ -410,6 +439,7 @@
     const searchResults = document.getElementById('origin-picker-search-results');
     const layerBtn = document.getElementById('origin-picker-layer');
     let selectedPoi = null, nearbyPois = [], suppressMove = false, moveTimer = null, searchSeq = 0, nearbySeq = 0;
+    let confirming = false;
 
     let switchingProvider = null, loadingProvider = null;
     let unbindMap = null, finishDrag = null;
@@ -440,7 +470,7 @@
       cancelScript?.();
       finishDrag?.();
       listGesture = null;
-      locating = suppressMove = false;
+      locating = suppressMove = confirming = false;
       loadingProvider = switchingProvider = null;
       try { unbindMap?.(); } catch {}
       try { myLocationMarker?.setMap?.(null); } catch {}
@@ -681,7 +711,7 @@
         const pois = nearbyRes.status === 'fulfilled' && Array.isArray(nearbyRes.value.pois) ? nearbyRes.value.pois : [];
         pois.sort((a,b) => (a.distance ?? 1e9) - (b.distance ?? 1e9));
         const rev = reverseRes.status === 'fulfilled' ? (reverseRes.value || {}) : {};
-        const centerAddr = rev.address || [rev.component?.province, rev.component?.city, rev.component?.district, rev.component?.street, rev.component?.street_number].filter(Boolean).join('') || '';
+        const centerAddr = rev.address || [rev.component?.province, rev.component?.city, rev.component?.district, rev.component?.street, rev.component?.street_number].filter(Boolean).join('') || `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
         const centerPoi = {
           id: '__center__',
           name: '',
@@ -713,6 +743,10 @@
       deferMap(() => { suppressMove = false; fetchNearby(lat, lng); });
     }
     let locating = false;
+    function fallbackCenterNearby() {
+      const c = tmap && mapAdapter ? mapAdapter.center(tmap) : null;
+      if (c) fetchNearby(c.lat, c.lng);
+    }
     function locateCurrent(moveToKnown = false) {
       if (!tmap) return;
       if (moveToKnown && currentPos) {
@@ -720,7 +754,11 @@
         toast(t('settings.originAtCurrent'));
         return;
       }
-      if (!navigator.geolocation) { toast(t('settings.originLocationUnsupported'), 'error'); return; }
+      if (!navigator.geolocation) {
+        toast(t('settings.originLocationUnsupported'), 'error');
+        fallbackCenterNearby();
+        return;
+      }
       if (locating) return;
       const version = mapVersion;
       locating = true;
@@ -738,6 +776,7 @@
           toast(t('settings.originAtCurrent'));
         } else {
           toast(t('settings.originLocationFailed'), 'error');
+          fallbackCenterNearby();
         }
       }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 10000 });
     }
@@ -799,6 +838,7 @@
     listen(document.getElementById('origin-add'), 'click', openPicker);
     async function confirmPick() {
       const version = mapVersion;
+      if (confirming) return;
       if (!selectedPoi) { toast(t('settings.originNeedSelect')); return; }
       const origin = { name: selectedPoi.name || '', address: selectedPoi.address || '', lat: selectedPoi.lat, lng: selectedPoi.lng, province: selectedPoi.province || '', city: selectedPoi.city || '', district: selectedPoi.district || '' };
       // 聊天里选择「新的位置」时，确认选点只回填选项，不直接写进常用地址。
@@ -807,12 +847,19 @@
         applyPlanAddressPick(getPlanAddressRequest().kind, 'new', origin);
         return;
       }
+      confirming = true;
+      if (confirmBtn) confirmBtn.disabled = true;
       try {
-        await saveOrigins([...currentOrigins(), origin]);
+        await saveOrigins([...displayedOrigins, origin]);
         if (!pickerActive(version)) return;
         toast(t('settings.originSaved'));
         closePicker();
-      } catch (err) { if (pickerActive(version)) toast(err.message, 'error'); }
+      } catch (err) {
+        if (pickerActive(version)) toast(err.message, 'error');
+      } finally {
+        confirming = false;
+        if (pickerActive(version) && confirmBtn) confirmBtn.disabled = !selectedPoi;
+      }
     }
     let lastPickerActionAt = 0;
     const handlePickerAction = (e) => {

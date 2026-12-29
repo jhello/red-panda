@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createRemoteApi = function createRemoteApi({
+(window.RedPanda = window.RedPanda || {}).createRemoteApi = function createRemoteApi({
   state, ApiError, getLocale, t, toast, render, checkSession, clearToken, syncSession,
 }) {
   const { I18N, resolveKey } = window.RedPandaI18n;
@@ -140,7 +140,7 @@
   /** 在线功能前置检查：连不上就直接提示，不让按钮空转。 */
   async function ensureServer({ timeout = 3000 } = {}) {
     if (!state.server) { toast(t('api.noServer'), 'error'); return false; }
-    if (state.online === true) return true;
+    if (state.online === true && connection.online === null) return true;
     if (state.online === false) { toast(t('offline.error'), 'error'); scheduleReconnect(); return false; }
     const session = state.session;
     const alive = await connection.ensure(timeout);

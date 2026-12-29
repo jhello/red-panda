@@ -3,17 +3,31 @@
 
   if (window.RedPanda?.loadFailed) return;
 
-  // If v90 served its old HTML, start its matching entry while v91 installs.
-  // A static host may have replaced that entry already. In that case the
-  // cached blob comes back here and we load the split scripts just once.
-  if (!window.RedPanda && navigator.serviceWorker?.controller) {
-    startOldDocument().catch(loadModules);
+  const scriptBase = document.currentScript?.src || location.href;
+
+  // If an older worker or HTTP cache served pre-split HTML, start its matching
+  // entry while v94 installs, or load the split modules when no worker owns it.
+  if (!window.RedPanda) {
+    if (navigator.serviceWorker?.controller) startOldDocument().catch(loadModules);
+    else loadModules();
     return;
   }
 
+  async function matchLegacyEntry() {
+    const names = (await caches.keys())
+      .filter((name) => /^red-panda-shell-v\d+$/.test(name) && name !== 'red-panda-shell-v94')
+      .sort((a, b) => Number(b.slice(17)) - Number(a.slice(17)));
+    const entryUrl = new URL('app.js', scriptBase).href;
+    for (const cacheName of names) {
+      const match = await caches.match(entryUrl, { cacheName }) || await caches.match('./app.js', { cacheName });
+      if (match?.ok) return match;
+    }
+    return null;
+  }
+
   async function startOldDocument() {
-    if (!document.currentScript?.src.startsWith('http')) return loadModules();
-    const previous = await caches.match('./app.js', { cacheName: 'red-panda-shell-v90' });
+    if (!scriptBase.startsWith('http')) return loadModules();
+    const previous = await matchLegacyEntry();
     if (!previous?.ok) return loadModules();
     const script = document.createElement('script');
     script.src = URL.createObjectURL(await previous.blob());
@@ -26,12 +40,13 @@
   }
 
   function loadModules() {
-    window.RedPanda = {};
+    const ns = (window.RedPanda = {});
     const modules = ['api', 'maps', 'router', 'session', 'documents', 'journeys', 'memories', 'drafts', 'planner', 'database', 'auth', 'settings', 'navigation'];
-    for (const src of [...modules.map(name => `js/${name}.js`), 'app.js?v=91']) {
+    for (const path of [...modules.map(name => `js/${name}.js`), 'app.js?v=94']) {
       const script = document.createElement('script');
       script.async = false;
-      script.src = src;
+      script.onerror = () => { ns.loadFailed = true; };
+      script.src = new URL(path, scriptBase).href;
       document.body.appendChild(script);
     }
   }
@@ -129,10 +144,14 @@
     t: (key, vars) => t(key, vars),
     ApiError,
   });
-  // A v90 worker may return its older storage.js as a successful response.
+  // A legacy worker or partial load may leave an older storage.js or missing module.
   // Stop before binding events and let the HTML load its matching entry.
-  if (!localRepository.listJourneys) {
-    window.RedPanda.loadFailed = true;
+  const requiredFactories = [
+    'createRouter', 'createNavigation', 'createRemoteApi', 'createSession', 'createDrafts',
+    'createJourneys', 'createMemories', 'createPlanner', 'createAuth', 'createDatabase', 'createSettings',
+  ];
+  if (!localRepository.listJourneys || requiredFactories.some(name => typeof window.RedPanda?.[name] !== 'function')) {
+    if (window.RedPanda) window.RedPanda.loadFailed = true;
     return;
   }
   const {
@@ -739,8 +758,8 @@
   const { remoteApi, pingServer, ensureServer, connection, logoutRemote, resetNetworkToast } = network;
 
   const {
-    readCachedUser, cacheUser, checkSession, hydrateAccount, clearToken, signIn, cancelLogin,
-    syncSession, refreshAccountSettings, doLogout,
+    readCachedUser, cacheUser, applyImportedProfile, checkSession, hydrateAccount, clearToken, signIn, cancelLogin,
+    syncSession, refreshAccountSettings, hasSyncedSession, doLogout,
   } = window.RedPanda.createSession({
     state, STORAGE, ApiError, app, navHost, t, toast, router, render, renderSettings: options => renderSettings(options),
     remoteApi, logoutRemote, resetNetworkToast, localRepository, resetAccountViews,
@@ -792,7 +811,7 @@
   });
 
   const database = window.RedPanda.createDatabase({
-    app, state, ApiError, t, esc, toast, checkSession, localRepository, currentPage,
+    app, state, ApiError, t, esc, toast, checkSession, localRepository, currentPage, applyImportedProfile,
   });
 
   const settings = window.RedPanda.createSettings({
@@ -805,6 +824,7 @@
 
   function resetAccountViews() {
     leavePage();
+    navigation.reset();
     clearTimeout(toast._timer);
     toastEl?.classList.remove('show');
     database.reset();
@@ -1000,23 +1020,27 @@
 
     if (router.currentName === 'database' && route.name !== 'database') database.leave();
     if (router.currentName === 'new' && route.name !== 'new') planner.leave();
+    planner.leaveOriginRoute(route);
     if (route.name === 'new') planner.enter();
     router.enter(route);
 
     if (!state.server) {
+      renderNavBar();
       renderSetup();
       renderDraftOverlay();
       return;
     }
     // Password reset links work whether or not someone is signed in.
     if (route.name === 'reset-password') {
+      renderNavBar();
       renderResetPassword(route.query);
       renderDraftOverlay();
       return;
     }
     // Arriving from a verification or reset email should show the signed-out screen.
-    if (route.name === 'login' && (route.query.verified || route.query.verify || route.query.reset)) {
+    if (route.name === 'login' && (route.query.verified || route.query.verify || route.query.reset) && (state.token || state.user)) {
       clearToken();
+      router.enter(route);
     }
     if (!state.token) {
       renderNavBar();
@@ -1102,10 +1126,12 @@
         break;
       case 'login':
         history.replaceState(null, '', '#/');
+        router.enter({ name: 'home', query: {} });
         renderTrip();
         break;
       default:
         history.replaceState(null, '', '#/');
+        router.enter({ name: 'home', query: {} });
         renderTrip();
         break;
     }
@@ -1258,6 +1284,7 @@
         break;
       case 'current-journey':
         // 行程页就是默认页面，和加号浮出草稿时的背景是同一页。
+        state.tripAnchorId = null;
         if (drafts.isOpen) leaveOverlayTo('#/');
         else navigateTab('#/');
         break;
@@ -1316,13 +1343,17 @@
         const name = j?.name || '';
         showInlineConfirm(() => t('trip.deleteForeverConfirm', { name }), async () => {
           try {
-            await localRepository.purgeJourney(id);
+            await localRepository.purgeJourney(j.id, j.deleted_at);
             if (!current()) return;
             state.recycleJourneys = (state.recycleJourneys || []).filter(x=>String(x.id)!==String(id));
             state.journeys = (state.journeys || []).filter(x=>String(x.id)!==String(id));
             toast(t('trip.deletedForeverToast'));
             renderRecycleBin();
-          } catch (error) { if (current()) toast(error.message, 'error'); }
+          } catch (error) {
+            if (!current()) return;
+            toast(error.message, 'error');
+            if (error.code === 'record_changed') renderRecycleBin();
+          }
         });
         break;
       }
@@ -1448,6 +1479,9 @@
       return true;
     }
     if (drafts.handleBack()) return true;
+    // A replaced settings entry or a previous login can leave older URLs
+    // behind this root tab. They are not destinations for system back.
+    if (isTabHash(location.hash || '#/')) return false;
     if (router.depth > 0) {
       try { history.back(); } catch {}
       return true;
@@ -1456,6 +1490,7 @@
   };
 
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden) localRepository.clearMemoryOverview?.();
     if (document.visibilityState !== 'visible' || !state.server) return;
     // Coming back to the foreground is a good moment to check the server:
     // the network may have changed while the app was in the background.
@@ -1502,7 +1537,13 @@
     // features on top once it answers.
     if (state.server) {
       connection.start();
-      await connection.retry();
+      const session = state.session;
+      const alive = await connection.retry();
+      // If another request already proved reachability before retry() finished,
+      // retry() sees no status transition and skips onReconnect; still sync once.
+      if (alive && state.token && session === state.session && !hasSyncedSession(session)) {
+        await syncSession();
+      }
     }
   }
 

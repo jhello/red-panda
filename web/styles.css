@@ -27,6 +27,7 @@
   /* 底部悬浮导航栏高度（JS 实测）；展开高度用于稳定页面底部留白 */
   --nav-h: 96px;
   --nav-h-expanded: 96px;
+  --nav-bottom: calc(12px + var(--safe-bottom));
 
   /* 半透明玻璃层与输入控件，深色模式会覆盖这些值 */
   --glass-bar: rgba(246, 246, 244, 0.9);
@@ -606,8 +607,8 @@ img.seal {
 
 .topbar {
   position: sticky;
-  /* 页面铺满视口，顶部栏停在状态栏下沿。 */
-  top: var(--top-inset);
+  /* 滚动容器的 padding-top 已避让状态栏，吸顶时不重复偏移。 */
+  top: 0;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -1743,7 +1744,7 @@ img.seal {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(12px + var(--safe-bottom));
+  bottom: var(--nav-bottom);
   z-index: 40;
   pointer-events: none;
   display: flex;
@@ -1787,11 +1788,6 @@ img.seal {
   padding-bottom: calc(var(--nav-h-expanded, var(--nav-h, 96px)) + var(--safe-bottom) + 24px);
 }
 
-/* toast 抬到导航栏之上 */
-.toast {
-  bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 24px);
-}
-
 /* ========== Landscape & small-height tweaks (mobile) ========== */
 @media (orientation: landscape) and (max-height: 520px) {
   #app {
@@ -1824,8 +1820,8 @@ img.seal {
   .main-nav {
     padding-top: 2px;
   }
-  .app-nav {
-    bottom: calc(8px + var(--safe-bottom));
+  :root {
+    --nav-bottom: calc(8px + var(--safe-bottom));
   }
   .nav-bar {
     width: min(calc(100% - 62px), 380px);
@@ -1845,9 +1841,6 @@ img.seal {
     width: 46px;
     height: 46px;
     font-size: 22px;
-  }
-  .toast {
-    bottom: calc(var(--nav-h, 72px) + var(--safe-bottom) + 16px);
   }
   .draft-layer {
     max-height: calc(100dvh - var(--nav-h, 72px) - var(--safe-bottom) - 20px);

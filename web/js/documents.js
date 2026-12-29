@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).bindDocuments = function bindDocuments({
+(window.RedPanda = window.RedPanda || {}).bindDocuments = function bindDocuments({
   settingsActive, localRepository, getLocale, t, getRegionPrefs, esc, fmtDay, parseDayLocal, toast,
   parseRoute, navigate, replaceHash, showInlineConfirm, closeInlineConfirm, render,
 }) {
@@ -347,7 +347,7 @@
         const item = (documentsState.items || []).find((entry) => entry.id === arg);
         markup = documentsDetailMarkup('edit', item?.type || '', arg);
       }
-    } else markup = documentsMarkup();
+    } else markup = documentsLoaded ? documentsMarkup() : loading;
     const tmp = document.createElement('div');
     tmp.innerHTML = markup;
     const page = tmp.firstElementChild;
@@ -500,12 +500,17 @@
       type,
       fields: record,
     };
-    const items = existing
-      ? documentsState.items.map((entry) => (entry.id === item.id ? item : entry))
-      : [...(documentsState.items || []), item];
     saving = true;
     try {
-      await localRepository.saveDocuments({ version: 2, items });
+      const saved = await localRepository.saveDocuments((raw) => {
+        const list = normalizeDocuments(raw).items || [];
+        const exists = existing && list.some((entry) => entry.id === item.id);
+        const items = exists
+          ? list.map((entry) => (entry.id === item.id ? item : entry))
+          : [...list, item];
+        return { version: 2, items };
+      });
+      documentsState = normalizeDocuments(saved?.documents);
       if (!settingsActive()) return;
       toast(t('docs.savedToast'));
       replaceHash('#/settings/documents');
@@ -526,7 +531,11 @@
         if (saving || !settingsActive()) return;
         saving = true;
         try {
-          await localRepository.saveDocuments({ version: 2, items: documentsState.items.filter(entry => entry.id !== id) });
+          const saved = await localRepository.saveDocuments((raw) => ({
+            version: 2,
+            items: (normalizeDocuments(raw).items || []).filter((entry) => entry.id !== id),
+          }));
+          documentsState = normalizeDocuments(saved?.documents);
           if (!settingsActive()) return;
           toast(t('docs.deletedToast'));
           replaceHash('#/settings/documents');

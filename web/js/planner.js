@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createPlanner = function createPlanner({
+(window.RedPanda = window.RedPanda || {}).createPlanner = function createPlanner({
   app, state, ApiError, I18N, formatRegionDate, localRepository, getLocale, t, getRegionPrefs,
   esc, fmtDay, fmtDateTimeSetting, toast, setBusy, router, navigate, goBack, remoteApi, ensureServer,
   cacheUser, selectedTimeText, drafts, originLabel, renderNavBar, currentPage,
@@ -21,6 +21,7 @@
     tab: 'chat',
     // 每次新建或发送都递增，离开页面后丢弃还在路上的 AI 回复。
     turn: 0,
+    revision: 0,
     splitView: false,
     splitPreferred: false,
     // 聊天里询问的出发 / 返回地址，以及当前选项列表的选中态。
@@ -66,7 +67,10 @@
 
   function resetPlanState() {
     savingPlan = null;
+    planStateSnapshot = null;
+    planAddressRequest = null;
     planState.turn += 1;
+    planState.revision += 1;
     planState.text = '';
     planState.messages = [];
     planState.busy = false;
@@ -177,8 +181,10 @@
 
   // ---- address prompts: frequent addresses / map pick / submit ----------
 
+  const { originAddress } = window.RedPandaStorage;
+
   function planOrigins() {
-    return Array.isArray(state.user?.usualOrigin) ? [...state.user.usualOrigin] : [];
+    return Array.isArray(state.user?.usualOrigin) ? state.user.usualOrigin : [];
   }
 
   /** 同名地点可能很多，补充完整地址与坐标供 AI 消歧，聊天气泡只作为小字备注。 */
@@ -213,29 +219,36 @@
       return stamped.reduce((best, item) =>
         Date.parse(item.lastUsedAt) > Date.parse(best.lastUsedAt) ? item : best);
     }
-    return list[list.length - 1] || null;
+    return originAddress(list[list.length - 1]) || null;
   }
 
-  async function savePlanOrigins(origins) {
+  async function savePlanOrigins(origins, expectedOrigins) {
     const session = state.session;
-    const result = await localRepository.saveOrigins(origins);
+    const result = await localRepository.saveOrigins(origins, expectedOrigins);
     if (session !== state.session) return;
     state.user.usualOrigin = result.usualOrigin || origins;
     cacheUser(state.user);
   }
 
   async function recordPlanOrigin(address, addToFrequent) {
-    const origins = planOrigins();
+    const previous = planOrigins();
+    const origins = [...previous];
     const stamp = new Date().toISOString();
-    const idx = origins.findIndex((item) => samePlanAddress(item, address));
+    const idx = origins.findIndex((item) => samePlanAddress(originAddress(item), address));
     if (idx >= 0) {
+      // Picking a legacy string should not rewrite its backup representation.
+      if (typeof origins[idx] === 'string') return;
       origins[idx] = { ...origins[idx], lastUsedAt: stamp };
     } else if (addToFrequent) {
       origins.push({ ...address, lastUsedAt: stamp });
     } else {
       return;
     }
-    try { await savePlanOrigins(origins); } catch { /* keep the choice even if saving fails */ }
+    const current = currentPage();
+    try { await savePlanOrigins(origins, previous); } catch (err) {
+      // Preserve the user's plan choice even when the saved list changed.
+      if (current() && err.code === 'record_changed') toast(err.message, 'error');
+    }
   }
 
   function snapshotPlanState() {
@@ -397,6 +410,7 @@
       : choice.address;
     if (kind === 'depart') planState.departAddress = address || null;
     else planState.returnAddress = address || null;
+    planState.revision += 1;
 
     if (address && !same) {
       await recordPlanOrigin(address, choice.type === 'new' && choice.addToFrequent);
@@ -682,6 +696,7 @@
     else if (kind === 'depart-time') planState.departTimeRange = stored;
     else if (kind === 'return-date') planState.returnDateRange = stored;
     else planState.returnTimeRange = stored;
+    planState.revision += 1;
     pushTimeUserMessage(
       t(timeMsgKey(kind), { range: rangeText }),
       t(timeMsgKey(kind), { range: displayRange }),
@@ -858,6 +873,7 @@
       const locale = I18N[getLocale()].dateLocale;
       const prefs = getRegionPrefs();
       const fmtSingle = (day, time) => {
+        if (!time && /^\d{4}-\d{2}-\d{2}$/.test(day || '')) return fmtDay(day);
         const raw = `${day || ''}${time ? `T${time}` : ''}`.trim();
         const dt = raw ? new Date(raw) : null;
         const d = dt && !Number.isNaN(dt.getTime()) ? dt : null;
@@ -891,6 +907,7 @@
       const single = itemStart || itemEnd;
       if (single) {
         const raw = String(single);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { kind: 'single', value: fmtDay(raw) };
         const dt = new Date(raw);
         if (!Number.isNaN(dt.getTime())) return { kind: 'single', value: formatRegionDate(dt, { locale, dateFormat: prefs.dateFormat }) };
         return { kind: 'single', value: fmtDay(raw.slice(0, 10)) };
@@ -924,9 +941,8 @@
         </section>`;
     };
 
-    // 重新渲染会重建滚动容器：先记下表格 / 分页的滚动位置，渲染后恢复，避免点击控件把表格带回顶端。
+    // 重新渲染会重建滚动容器：先记下表格的滚动位置，渲染后恢复，避免点击控件把表格带回顶端。
     const prevTripScroll = document.querySelector('.plan-trip-scroll')?.scrollTop || 0;
-    const prevPagesLeft = document.getElementById('plan-pages')?.scrollLeft || 0;
     app.innerHTML = `
       <div class="screen plan-screen${background ? ' has-bg' : ''}${plan.splitView ? ' is-split' : ''}"${background ? ` style="--plan-bg: url('${background}')"` : ''}>
         <div class="plan-toolbar">
@@ -970,12 +986,10 @@
 
     syncAddressPanelHeight();
 
-    // 恢复聊天 / 表格滚动（分页左右位置在 paintPlanTab 里恢复）；两部分互不影响。
+    // 恢复表格滚动（分页左右位置在 paintPlanTab 里恢复）；两部分互不影响。
     restorePlanFrame = requestAnimationFrame(() => {
       const trip = document.querySelector('.plan-trip-scroll');
       if (trip) trip.scrollTop = prevTripScroll;
-      const pagesEl = document.getElementById('plan-pages');
-      if (pagesEl) pagesEl.scrollLeft = prevPagesLeft;
     });
 
     const chatForm = document.getElementById('chat-form');
@@ -1000,6 +1014,7 @@
     titleForm?.addEventListener('submit', (event) => {
       event.preventDefault();
       planState.title = String(titleInput?.value ?? '').trim();
+      planState.revision += 1;
       planState.editingTitle = false;
       storeDraft();
       renderNewJourney();
@@ -1290,6 +1305,7 @@
     const current = currentPage();
     const draftId = planState.draftId;
     const turn = planState.turn;
+    const revision = planState.revision;
     const title = planState.title;
     const items = Array.isArray(planState.items) ? planState.items : [];
     const name = planTitle().trim().slice(0, 80);
@@ -1326,7 +1342,7 @@
         plan,
       });
       if (session !== state.session) return;
-      if (draftId === planState.draftId && (turn !== planState.turn || title !== planState.title)) {
+      if (draftId === planState.draftId && (turn !== planState.turn || title !== planState.title || revision !== planState.revision)) {
         // Keep newer edits in the draft, independently of the saved snapshot.
         setBusy(button, false);
         return;
@@ -1357,6 +1373,13 @@
     planAddressRequest = null;
     goBack();
     return true;
+  }
+
+  function leaveOriginRoute(route) {
+    if (!planAddressRequest) return;
+    if (route.name === 'settings' && route.section === 'origin') return;
+    planAddressRequest = null;
+    if (route.name !== 'new') planStateSnapshot = null;
   }
 
   function enter() {
@@ -1504,6 +1527,8 @@
       case 'plan-draft': {
         const draft = drafts.loadDrafts().find((entry) => entry.id === target.dataset.draftId);
         if (!draft) break;
+        planStateSnapshot = null;
+        planAddressRequest = null;
         pendingDraft = draft;
         drafts.leaveOverlayTo('#/new');
         break;
@@ -1523,7 +1548,7 @@
   }
 
   return {
-    enter, leave, reset, resize, handleAction, disposePlanView, renderNewJourney, paintPlanTab,
+    enter, leave, leaveOriginRoute, reset, resize, handleAction, disposePlanView, renderNewJourney, paintPlanTab,
     planState, resetPlanState, requestPlanAddress, cancelPlanAddressPick, applyPlanAddressPick,
     get addressRequest() { return planAddressRequest; },
     get snapshot() { return planStateSnapshot; },

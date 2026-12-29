@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createNavigation = function createNavigation({
+(window.RedPanda = window.RedPanda || {}).createNavigation = function createNavigation({
   navHost, state, t, router, drafts, activeScreen,
 }) {
   const { parseRoute } = router;
@@ -86,7 +86,7 @@
   function renderNavBar() {
     if (!navHost) return;
     const route = parseRoute();
-    if (['database', 'settings', 'new'].includes(route.name)) {
+    if (['database', 'settings', 'new', 'reset-password'].includes(route.name)) {
       navHost.innerHTML = '';
       navHost.hidden = true;
       navHost.classList.remove('is-compact');
@@ -126,7 +126,10 @@
       positionNavIndicator(true, previousRect, previousVisible);
       pulseActiveNavIcon();
     } else {
+      navCompact = false;
+      navIndicatorRect = null;
       navIndicatorVisible = false;
+      navHost.classList.remove('is-compact');
     }
     updateNavHeight();
   }
@@ -176,8 +179,8 @@
 
     // 导航高度变化会影响页面留白/滚动位置，短暂忽略由此产生的滚动事件。
     navIgnoreScrollUntil = Date.now() + 360;
-    const screen = activeScreen();
-    if (screen) navScrollY = screen.scrollTop || 0;
+    const scrollEl = navScrollSource || activeScreen();
+    if (scrollEl) navScrollY = scrollEl.scrollTop || 0;
 
     if (indicator && targetRect && fromRect) {
       setNavIndicatorRect(indicator, fromRect, false);
@@ -195,7 +198,7 @@
       updateNavHeight();
       repositionNavIndicator(false);
       positionDraftLayer();
-      const s = activeScreen();
+      const s = navScrollSource || activeScreen();
       if (s) navScrollY = s.scrollTop || 0;
     });
   }
@@ -507,8 +510,16 @@
     return true;
   }
 
+  function reset() {
+    disposeView();
+    navCompact = false;
+    navIndicatorRect = null;
+    navIndicatorVisible = false;
+    navHost?.classList.remove('is-compact');
+  }
+
   return {
     renderNavBar, setNavCompact, bindNavScrollBehavior, updateNavHeight, repositionNavIndicator,
-    scheduleNavIndicatorReposition, expandForAction, disposeView,
+    scheduleNavIndicatorReposition, expandForAction, disposeView, reset,
   };
 };

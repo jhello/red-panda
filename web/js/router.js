@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createRouter = function createRouter({
+(window.RedPanda = window.RedPanda || {}).createRouter = function createRouter({
   render, closeInlineConfirm,
 }) {
   /**

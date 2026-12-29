@@ -288,6 +288,7 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
       clearToken();
       state.user = { id: 701 };
       state.token = 'second-session';
+      localStorage.setItem(STORAGE.token, state.token);
       const before = pageRevision;
       await refreshAccountSettings();
       finish(new Response(JSON.stringify({ user: { id: owner, email: 'old@example.invalid' } })));

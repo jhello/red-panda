@@ -78,7 +78,7 @@
         // v90 used network-first writes for each script, even when installing the
         // next worker failed. The split entry has its own URL so the last working
         // single-file entry remains available during that one upgrade.
-        const modules = window.RedPanda ||= {};
+        const modules = (window.RedPanda = window.RedPanda || {});
         const missing = [];
         function scriptFailed(event) {
           if (!(event.target instanceof HTMLScriptElement)) return;
@@ -87,8 +87,19 @@
         }
         window.addEventListener('error', scriptFailed, true);
 
+        async function matchLegacyCache(path) {
+          const names = (await caches.keys())
+            .filter((name) => /^red-panda-shell-v\d+$/.test(name) && name !== 'red-panda-shell-v94')
+            .sort((a, b) => Number(b.slice(17)) - Number(a.slice(17)));
+          for (const cacheName of names) {
+            const match = await caches.match(path, { cacheName });
+            if (match?.ok) return match;
+          }
+          return null;
+        }
+
         async function loadCachedScript(path) {
-          const previous = await caches.match(path, { cacheName: 'red-panda-shell-v90' });
+          const previous = await matchLegacyCache(path);
           if (!previous?.ok) return;
           const url = URL.createObjectURL(await previous.blob());
           try {
@@ -146,6 +157,6 @@
     <script src="js/auth.js"></script>
     <script src="js/settings.js"></script>
     <script src="js/navigation.js"></script>
-    <script src="app.js?v=91"></script>
+    <script src="app.js?v=94"></script>
   </body>
 </html>

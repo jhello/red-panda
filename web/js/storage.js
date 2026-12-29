@@ -2,6 +2,7 @@
   'use strict';
 
   const LOCAL_DB = 'red-panda-local-v1';
+  const OVERVIEW_REVISION = 'red-panda.memory-revision';
 
   function localDbNameForUser(user) {
     const owner = user?.id
@@ -108,6 +109,12 @@
     };
   }
 
+  // Legacy backups can contain plain address strings. Convert each value
+  // only for display or selection, leaving untouched list entries as stored.
+  function originAddress(value) {
+    return typeof value === 'string' ? { name: value } : value;
+  }
+
   function buildLocalJourney(body, base = {}, options = {}) {
     const keepPlan = body.plan === undefined;
     const plan = keepPlan ? (base.plan || null) : normalizeLocalPlan(body.plan);
@@ -135,6 +142,51 @@
   function createLocalStorage({ getUser, getSession, getLocale, applySavedLocale, applySavedRegion, t, ApiError }) {
     const localDbCache = new Map();
     const mediaObjectUrls = new Map();
+    let overviewCache = null;
+    let overviewChannel = null;
+
+    function clearMemoryOverview() {
+      overviewCache = null;
+      overviewChannel?.close();
+      overviewChannel = null;
+    }
+
+    function overviewUpdates() {
+      if (!overviewChannel) {
+        overviewChannel = new BroadcastChannel(OVERVIEW_REVISION);
+        overviewChannel.onmessage = clearMemoryOverview;
+      }
+      return overviewChannel;
+    }
+
+    // Only an opaque, origin-wide nonce crosses tabs. Removing it needs no
+    // free quota. A reader that can't renew it always uses the full scan.
+    function invalidateOverview() {
+      try {
+        try { localStorage.removeItem(OVERVIEW_REVISION); }
+        catch { localStorage.setItem(OVERVIEW_REVISION, ''); }
+      } catch {
+        // An individual writer can lose storage access. Wake the other
+        // readers even if the old nonce is still visible to them.
+        try { overviewUpdates().postMessage(null); } catch { /* No channel, no cache. */ }
+      }
+      clearMemoryOverview();
+    }
+
+    function overviewRevision() {
+      try {
+        if (document.hidden) return null;
+        overviewUpdates();
+        const revision = localStorage.getItem(OVERVIEW_REVISION);
+        if (revision) return revision;
+        const next = crypto.getRandomValues(new Uint32Array(4)).join('.');
+        localStorage.setItem(OVERVIEW_REVISION, next);
+        return next;
+      } catch {
+        clearMemoryOverview();
+        return null;
+      }
+    }
 
     function localDbName() {
       return localDbNameForUser(getUser());
@@ -154,93 +206,11 @@
       });
     }
 
-    function readDbStore(db, name) {
-      return new Promise((resolve, reject) => {
-        const request = db.transaction(name).objectStore(name).getAll();
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-    }
-
-    function writeDbStore(db, name, values) {
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(name, 'readwrite');
-        for (const value of values) tx.objectStore(name).put(value);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
-      });
-    }
-
-    /**
-     * The first version of client storage used one device-wide database. Claim it
-     * for the current account once, so upgrading does not hide existing trips and
-     * a second account cannot pick up the same data.
-     */
-    async function importLegacyLocalDb(targetDb) {
-      if (!indexedDB.databases || targetDb.name === LOCAL_DB) return;
-      let names = [];
-      try {
-        names = (await indexedDB.databases()).map((item) => item.name);
-      } catch {
-        return;
-      }
-      if (!names.includes(LOCAL_DB)) return;
-      let source;
-      try {
-        source = await openIndexedDb(LOCAL_DB);
-      } catch {
-        return;
-      }
-      try {
-        const sourceSettings = await readDbStore(source, 'settings');
-        if (sourceSettings.some((item) => item.id === 'legacy-claimed')) return;
-        const [sourceJourneys, sourceMemories] = await Promise.all([
-          readDbStore(source, 'journeys'),
-          readDbStore(source, 'memories'),
-        ]);
-        const [targetJourneys, targetMemories, targetSettings] = await Promise.all([
-          readDbStore(targetDb, 'journeys'),
-          readDbStore(targetDb, 'memories'),
-          readDbStore(targetDb, 'settings'),
-        ]);
-        const targetJourneyIds = new Set(targetJourneys.map((item) => String(item.id)));
-        const targetMemoryIds = new Set(targetMemories.map((item) => String(item.id)));
-        const settingsById = new Map(targetSettings.map((item) => [item.id, item]));
-        for (const item of sourceSettings) {
-          if (item.id === 'legacy-claimed') continue;
-          const existing = settingsById.get(item.id);
-          settingsById.set(item.id, existing ? { ...item, ...existing, id: item.id } : item);
-        }
-        await new Promise((resolve, reject) => {
-          const tx = targetDb.transaction(['journeys', 'memories', 'settings'], 'readwrite');
-          for (const item of sourceJourneys) if (!targetJourneyIds.has(String(item.id))) tx.objectStore('journeys').put(item);
-          for (const item of sourceMemories) if (!targetMemoryIds.has(String(item.id))) tx.objectStore('memories').put(item);
-          for (const item of settingsById.values()) tx.objectStore('settings').put(item);
-          tx.oncomplete = resolve;
-          tx.onerror = () => reject(tx.error);
-        });
-        await writeDbStore(source, 'settings', [
-          { id: 'legacy-claimed', by: targetDb.name, at: new Date().toISOString() },
-        ]);
-      } catch {
-        // Keep the old database untouched if any part of the copy fails.
-      } finally {
-        source.close();
-      }
-    }
-
+    // The original, device-wide database has no reliable owner. Leave it
+    // untouched, even on the first login after upgrading a shared device.
     function localDb() {
       const name = localDbName();
-      if (!localDbCache.has(name)) {
-        localDbCache.set(
-          name,
-          (async () => {
-            const db = await openIndexedDb(name);
-            await importLegacyLocalDb(db);
-            return db;
-          })(),
-        );
-      }
+      if (!localDbCache.has(name)) localDbCache.set(name, openIndexedDb(name));
       const pending = localDbCache.get(name);
       pending.catch(() => {
         if (localDbCache.get(name) === pending) localDbCache.delete(name);
@@ -257,7 +227,7 @@
 
     // The owner is captured before the first await. Only await IndexedDB
     // requests inside work. In particular, encode files before opening a tx.
-    async function transaction(stores, mode, work) {
+    async function transaction(stores, mode, work, { writesMemories = true } = {}) {
       if (!getUser()) throw new ApiError(t('api.sessionExpired'), 401, 'unauthorized');
       const session = getSession?.();
       const db = await localDb();
@@ -268,6 +238,11 @@
       };
       checkOwner();
       const tx = db.transaction(stores, mode);
+      if (writesMemories && mode === 'readwrite' && tx.objectStoreNames.contains('memories')) {
+        // A transaction can be queued behind another tab. Its first request
+        // succeeds under the write lock, before a later reader can run.
+        tx.addEventListener('success', invalidateOverview, { capture: true, once: true });
+      }
       const done = new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onabort = () => reject(tx.error || new Error(t('api.localWriteFailed')));
@@ -275,6 +250,8 @@
       let result;
       try {
         result = await work(tx);
+        // Abort before commit if another tab or sign-out took over mid-transaction.
+        checkOwner();
       } catch (error) {
         try { tx.abort(); } catch { /* The failed request already aborted it. */ }
         await done.catch(() => {});
@@ -288,6 +265,18 @@
     // Recheck import keys inside the commit transaction without loading blobs.
     function recordKeys(store) {
       return requestResult(store.getAllKeys());
+    }
+
+    // A Blob read alone doesn't keep IndexedDB active. Keep one key-only
+    // request pending until the byte check finishes, so another tab cannot
+    // replace a photo between checking it and committing the import.
+    async function verifyAttachments(tx, verification) {
+      const store = tx.objectStore('memories');
+      let pending = true;
+      const finished = () => { pending = false; };
+      verification.then(finished, finished);
+      while (pending) await requestResult(store.getKey(''));
+      return verification;
     }
 
     function idConflict() {
@@ -478,11 +467,15 @@
       return journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
     }
 
-    async function deleteJourney(id, force) {
+    async function deleteJourney(id, force, expectedDeletion) {
       const release = [];
       const result = await transaction(force ? ['journeys', 'memories'] : 'journeys', 'readwrite', async (tx) => {
         const store = tx.objectStore('journeys');
         const journey = await findRecord(store, id);
+        // A second tab may have restored and trashed this same ID again.
+        if (expectedDeletion !== undefined && (journey?.id !== id || journey?.deleted_at !== expectedDeletion)) {
+          throw new ApiError(t('api.recordChanged'), 409, 'record_changed');
+        }
         if (!journey || (force && !journey.deleted_at)) {
           throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
         }
@@ -521,29 +514,69 @@
       };
     }
 
-    // The list needs counts and at most three photos per visible journey.
-    // Build URLs only after the transaction commits and its owner is rechecked.
-    async function memoryOverview(isCurrent) {
-      const [journeys, rows] = await transaction(['journeys', 'memories'], 'readwrite', (tx) => Promise.all([
-        readJourneys(tx),
-        requestResult(tx.objectStore('memories').getAll()),
-      ]));
-      const counts = Object.create(null);
-      // A read may finish after its page released the previous media links.
-      if (isCurrent && !isCurrent()) return { journeys: [], counts, thumbsByJourney: new Map() };
-      const thumbsByJourney = new Map(journeys.map((journey) => [String(journey.id), []]));
+    async function readOverview(tx) {
+      // Check the revision after the first request, under the same lock as
+      // the previews. Read live journeys even on a hit (trash and restore).
+      const journeys = await readJourneys(tx);
+      const keys = journeys.map(journey => String(journey.id));
+      const store = tx.objectStore('memories');
+      const revision = overviewRevision();
+      const session = getSession?.();
+      const cached = overviewCache;
+      const records = new Map();
+      if (revision && cached?.revision === revision && cached.owner === tx.db.name &&
+          cached.session === session && keys.every(key => cached.groups.has(key))) {
+        const ids = new Set(keys.flatMap(key => cached.groups.get(key).photos.map(photo => photo.id)));
+        const [total, ...rows] = await Promise.all([
+          requestResult(store.count()),
+          ...Array.from(ids, id => requestResult(store.get(id))),
+        ]);
+        for (const row of rows) if (row) records.set(row.id, row);
+        // An older tab may not know about the revision. Reject missing or
+        // moved slots and changes to the total before creating any URLs.
+        const valid = keys.every(key => cached.groups.get(key).photos.every(({ id, index }) => {
+          const row = records.get(id);
+          return row?.journeyId != null && String(row.journeyId) === key && row.media?.[index]?.kind === 'image';
+        }));
+        if (valid && total === cached.total && cached === overviewCache) return { journeys, summary: cached, records };
+        records.clear();
+      }
+      const rows = await requestResult(store.getAll());
+      const groups = new Map(keys.map(key => [key, { count: 0, photos: [] }]));
       for (const memory of rows) {
         if (memory.journeyId == null) continue;
-        const key = String(memory.journeyId);
-        const thumbs = thumbsByJourney.get(key);
-        if (!thumbs) continue;
-        counts[key] = (counts[key] || 0) + 1;
+        const group = groups.get(String(memory.journeyId));
+        if (!group) continue;
+        group.count++;
         const media = memory.media || [];
-        for (let index = 0; index < media.length && thumbs.length < 3; index++) {
+        for (let index = 0; index < media.length && group.photos.length < 3; index++) {
           if (media[index].kind === 'image') {
-            thumbs.push({ url: mediaObjectUrl(media[index], memory.id, index) });
+            group.photos.push({ id: memory.id, index });
+            records.set(memory.id, memory);
           }
         }
+      }
+      const summary = { owner: tx.db.name, session, revision, total: rows.length, groups };
+      return { journeys, summary, records };
+    }
+
+    // The transaction may seed journeys but never writes memories. Keep only
+    // counts and typed primary keys / positions. Blobs and URLs are page-local.
+    async function memoryOverview(isCurrent) {
+      const { journeys, summary, records } = await transaction(['journeys', 'memories'], 'readwrite', readOverview, {
+        writesMemories: false,
+      });
+      const counts = Object.create(null);
+      const thumbsByJourney = new Map();
+      if (isCurrent && !isCurrent()) return { journeys: [], counts, thumbsByJourney };
+      overviewCache = overviewChannel && summary.revision ? summary : null;
+      for (const journey of journeys) {
+        const key = String(journey.id);
+        const { count, photos } = summary.groups.get(key);
+        if (count) counts[key] = count;
+        thumbsByJourney.set(key, photos.map(({ id, index }) => ({
+          url: mediaObjectUrl(records.get(id).media[index], id, index),
+        })));
       }
       return { journeys, counts, thumbsByJourney };
     }
@@ -579,7 +612,7 @@
     // or a confirmation is open. Resolve the live association in the write tx.
     async function memoryJourney(tx, journeyId, expectedJourneyId) {
       const journey = journeyId == null ? null : await activeJourney(tx, journeyId);
-      if (expectedJourneyId !== undefined && journey?.id !== expectedJourneyId) {
+      if (expectedJourneyId !== undefined && (journey?.id ?? null) !== expectedJourneyId) {
         throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
       }
       return journey;
@@ -673,14 +706,40 @@
     }
 
     async function saveDocuments(documents) {
+      if (typeof documents === 'function') {
+        return transaction('settings', 'readwrite', async (tx) => {
+          const store = tx.objectStore('settings');
+          const saved = await requestResult(store.get('documents'));
+          const next = documents(saved?.documents || null);
+          store.put({ id: 'documents', documents: next });
+          return { documents: next };
+        });
+      }
       await storePut('settings', { id: 'documents', documents });
       return { documents };
     }
 
-    function updateProfile(changes) {
+    function profileFields(saved) {
+      const { displayName } = resolveDisplayName(saved, getUser(), t('nav.me'));
+      const usualOrigin = Array.isArray(saved?.usualOrigin) ? saved.usualOrigin : [];
+      return { displayName, usualOrigin };
+    }
+
+    async function readProfileFields() {
+      const saved = await transaction('settings', 'readonly', tx => requestResult(tx.objectStore('settings').get('profile')));
+      return profileFields(saved);
+    }
+
+    function updateProfile(changes, expectedOrigins) {
+      const before = JSON.stringify(expectedOrigins);
       return transaction('settings', 'readwrite', async (tx) => {
         const store = tx.objectStore('settings');
         const existing = await requestResult(store.get('profile')) || { id: 'profile' };
+        // UI edits replace a whole list. An import or another tab may have
+        // changed it since the user saw it, even at the same array index.
+        if (before !== undefined && before !== JSON.stringify(existing.usualOrigin || [])) {
+          throw new ApiError(t('api.recordChanged'), 409, 'record_changed');
+        }
         if (changes.displayName !== undefined) {
           const displayName = String(changes.displayName || '').trim();
           if (!displayName || displayName.length > 40) {
@@ -697,8 +756,8 @@
       });
     }
 
-    async function saveOrigins(origins) {
-      const { usualOrigin } = await updateProfile({ usualOrigin: origins });
+    async function saveOrigins(origins, expectedOrigins) {
+      const { usualOrigin } = await updateProfile({ usualOrigin: origins }, expectedOrigins);
       return { usualOrigin };
     }
 
@@ -764,6 +823,7 @@
       localDb,
       findRecord,
       recordKeys,
+      verifyAttachments,
       storeAll,
       storePut,
       storeDelete,
@@ -774,15 +834,18 @@
       updateJourney,
       restoreJourney: id => updateJourney(id, {}, true),
       deleteJourney: id => deleteJourney(id, false),
-      purgeJourney: id => deleteJourney(id, true),
+      purgeJourney: (id, deletedAt) => deleteJourney(id, true, deletedAt),
       createMemory,
       updateMemory: (id, note, journeyId) => changeMemory(id, { note }, journeyId),
       deleteMemory,
       readDocuments,
       saveDocuments,
       updateProfile,
+      profileFields,
+      readProfileFields,
       saveOrigins,
       memoryOverview,
+      clearMemoryOverview,
       readMemories,
       appendMedia: (id, blobs, expectedJourneyId) => changeMemory(id, { blobs }, expectedJourneyId),
       readDrafts,
@@ -800,6 +863,7 @@
     localDbNameForUser,
     normalizeLocalPlan,
     resolveDisplayName,
+    originAddress,
     buildLocalJourney,
     createLocalStorage,
   };

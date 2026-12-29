@@ -24,8 +24,8 @@
     height: calc(100dvh - 56px);
   }
 
-  .app-nav {
-    bottom: 28px;
+  :root {
+    --nav-bottom: 28px;
   }
 
   .nav-bar {

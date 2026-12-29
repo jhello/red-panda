@@ -1,7 +1,7 @@
 /* global self, caches, fetch */
 'use strict';
 
-const CACHE_VERSION = 'red-panda-shell-v91';
+const CACHE_VERSION = 'red-panda-shell-v94';
 const SHELL_TIMEOUT_MS = 4000;
 const PRECACHE_URLS = [
   './',
@@ -32,7 +32,7 @@ const PRECACHE_URLS = [
   './js/auth.js',
   './js/settings.js',
   './js/navigation.js',
-  './app.js?v=91',
+  './app.js?v=94',
   './icon-192.png',
   './icon-512.png',
   './logo.png',

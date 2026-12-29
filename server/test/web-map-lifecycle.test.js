@@ -284,4 +284,60 @@ test('地图与常用地址生命周期（真实 Chrome，模拟 SDK 与网络�
     });
     assert.deepEqual(actual, [true, true, 0, '聊天选点', null, 0]);
   });
+
+  await t.test('Google Maps 引导桩恢复加载、定位失败仍拉中心地点、逆地理失败保底坐标且确认不重入', async () => {
+    const actual = await run(async () => {
+      class StubGoogleMap {
+        addListener() { return { remove() {} }; }
+        getCenter() { return { lat: () => 31.2, lng: () => 121.4 }; }
+        setCenter() {}
+        setZoom() {}
+        setMapTypeId() {}
+      }
+      let imported = 0;
+      window.google = {
+        maps: {
+          importLibrary: async () => {
+            imported++;
+            window.google.maps.Map = StubGoogleMap;
+          },
+        },
+      };
+      Object.defineProperty(navigator, 'geolocation', {
+        configurable: true,
+        value: { getCurrentPosition: (_ok, err) => err(new Error('denied')) },
+      });
+      localStorage.setItem(STORAGE.mapProvider, 'google');
+      let saveCalls = 0;
+      let releaseSave;
+      const origSave = localRepository.saveOrigins;
+      localRepository.saveOrigins = (origins, expected) => {
+        saveCalls++;
+        return new Promise((resolve, reject) => {
+          releaseSave = () => origSave(origins, expected).then(resolve, reject);
+        });
+      };
+      window.fetch = async url => {
+        const path = new URL(url).pathname;
+        if (path.endsWith('/nearby')) return new Response('{"pois":[{"id":"p1","name":"外滩","lat":31.2,"lng":121.4}]}');
+        if (path.endsWith('/reverse')) return new Response('{"error":"fail"}', { status: 500 });
+        return new Response('{"googleKey":"fixture"}');
+      };
+      history.replaceState(null, '', '#/settings/origin');
+      renderSettings();
+      document.getElementById('origin-add').click();
+      await waitFor(() => document.querySelector('[data-poi-index="0"]'));
+      const centerText = document.querySelector('[data-poi-index="0"] small')?.textContent;
+      const confirm = document.getElementById('origin-picker-confirm');
+      confirm.click();
+      await waitFor(() => releaseSave);
+      await new Promise(resolve => setTimeout(resolve, 460));
+      confirm.click();
+      releaseSave();
+      await waitFor(() => document.getElementById('origin-picker').hidden);
+      localRepository.saveOrigins = origSave;
+      return [imported, centerText, saveCalls, state.user.usualOrigin.length, state.user.usualOrigin[0].address];
+    });
+    assert.deepEqual(actual, [1, '31.200000, 121.400000', 1, 1, '31.200000, 121.400000']);
+  });
 });

@@ -1,9 +1,11 @@
 // Exercise the shared frontend with real DOM events and IndexedDB. Each run
 // gets its own temporary browser profile, without touching a developer's tabs.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const web = join(root, 'web');
@@ -12,6 +14,31 @@ export const chrome = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find((p) => p && existsSync(p));
+
+// Sample outside V8, including during synchronous parsing. A navigation can
+// change the renderer. Report the largest renderer, not the browser's total.
+const exec = promisify(execFile);
+export async function measureRenderer(browser, page, run) {
+  const resident = async () => {
+    const { processInfo } = await browser('SystemInfo.getProcessInfo');
+    const pids = processInfo.filter(p => p.type === 'renderer').map(p => p.id);
+    const { stdout } = await exec('ps', ['-o', 'rss=', '-p', pids.join(',')]);
+    return Math.max(...stdout.trim().split(/\s+/).map(Number)) / 1024;
+  };
+  await page('HeapProfiler.collectGarbage');
+  const baseMiB = await resident();
+  let peakMiB = baseMiB;
+  let running = true;
+  const work = run().finally(() => { running = false; });
+  const sample = async () => {
+    do {
+      peakMiB = Math.max(peakMiB, await resident());
+      if (running) await wait(3);
+    } while (running);
+  };
+  const [result] = await Promise.all([work, sample()]);
+  return { ...result, baseMiB, peakMiB, deltaMiB: peakMiB - baseMiB };
+}
 
 export async function openBrowser(t, sourceDir = web) {
   const tmp = join(root, '.tmp');
@@ -74,10 +101,10 @@ export async function openBrowser(t, sourceDir = web) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
-  const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await page('Runtime.evaluate', {
+  const evaluate = async (expression, target = sessionId) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
       expression, returnByValue: true, awaitPromise: true, timeout: 15000,
-    });
+    }, target);
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
     return result.value;
   };

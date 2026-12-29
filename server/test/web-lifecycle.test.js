@@ -63,6 +63,18 @@ test('路由切换、资源清理和请求边界', {
     assert.deepEqual(actual, [1, 0, 0, '#/me', 1, 0]);
   });
 
+  await t.test('从设置返回底栏后，系统返回不再进入旧的历史条目', async () => {
+    const result = await run(async () => {
+      history.replaceState(null, '', '#/me');
+      render();
+      document.querySelector('[data-action="settings"]').click();
+      await waitFor(() => document.querySelector('.settings-group'));
+      const handled = window.__redPandaSystemBack();
+      return [handled, location.hash, window.__redPandaSystemBack()];
+    });
+    assert.deepEqual(result, [true, '#/me', false]);
+  });
+
   await t.test('重新打开我的页面后旧行程查询不能覆盖最新足迹', async () => {
     const actual = await run(async () => {
       let release;
@@ -394,6 +406,112 @@ test('路由切换、资源清理和请求边界', {
     });
     assert.deepEqual(actual, [
       Array(8).fill(405), 'offline', 0, 503, ['/api/map/config'], '离线行程', '本机', [{ name: '杭州' }], { items: [] },
+    ]);
+  });
+
+  await t.test('后台重连不清空编辑页，路由/底栏状态、回忆重试、选点取消与证件原子合并均正确', async () => {
+    const actual = await run(async () => {
+      // 1. Editing journey is preserved across background syncSession for same account.
+      const { journey } = await localRepository.createJourney({ name: '原行程' });
+      history.replaceState(null, '', `#/journey/${journey.id}?edit=1`);
+      render();
+      await waitFor(() => document.getElementById('edit-name'));
+      document.getElementById('edit-name').value = '编辑中未保存';
+      window.fetch = async () => new Response(JSON.stringify({ user: { id: state.user.id, email: 'same@example.invalid' } }));
+      await syncSession();
+      const preservedEdit = document.getElementById('edit-name')?.value;
+
+      // 2. Signed-in #/reset-password hides bottom nav; #/login?reset=1 keeps savedToast; signed-in #/login enters home.
+      history.replaceState(null, '', '#/reset-password?token=abc');
+      render();
+      const navHiddenOnReset = navHost.hidden;
+      history.replaceState(null, '', '#/login');
+      render();
+      const homeActive = router.currentName === 'home' &&
+        Boolean(navHost.querySelector('.nav-btn[data-nav-name="home"].is-active'));
+
+      // 3. Sign-out resets navCompact so next login starts expanded.
+      setNavCompact(true);
+      const savedUser = state.user;
+      clearToken();
+      toast(t('reset.savedToast'));
+      history.replaceState(null, '', '#/login?reset=1');
+      render();
+      const toastKept = toastEl.classList.contains('show') && toastEl.textContent === t('reset.savedToast');
+      state.token = 'fixture';
+      state.user = savedUser;
+      history.replaceState(null, '', '#/');
+      render();
+      const navExpanded = !navHost.classList.contains('is-compact');
+
+      // 4. Leaving #/settings/origin without Cancel clears planAddressRequest & snapshot.
+      history.replaceState(null, '', '#/new');
+      render();
+      planState.text = '旧规划';
+      planner.requestPlanAddress('depart', 'frequent');
+      history.replaceState(null, '', '#/me');
+      render();
+      const clearedPick = [planner.addressRequest, planner.snapshot];
+
+      // 5. renderMemories resets memoryJourneyId so Retry stays on list.
+      await renderMemoryDetail(journey.id);
+      const origOverview = localRepository.memoryOverview;
+      localRepository.memoryOverview = async () => { throw new Error('disk full'); };
+      history.replaceState(null, '', '#/memories');
+      render();
+      await waitFor(() => document.querySelector('[data-action="retry-memories"]'));
+      const memIdReset = state.memoryJourneyId === null;
+      localRepository.memoryOverview = origOverview;
+
+      // 6. disposeTripStage clears trip-menu-open from document.body.
+      document.body.classList.add('trip-menu-open');
+      disposeTripStage();
+      const menuCleared = !document.body.classList.contains('trip-menu-open');
+
+      // 7. #/settings/data replaces hash without adding history depth.
+      const depthBefore = router.depth;
+      history.replaceState(null, '', '#/settings/data');
+      render();
+      const dataReplaced = location.hash === '#/database' && router.depth === depthBefore;
+
+      // 8. Concurrent document write merges atomically instead of overwriting.
+      await localRepository.saveDocuments({ version: 2, items: [{ id: 'd1', category: 'document', type: 'passport', fields: { fullName: 'A' } }] });
+      history.replaceState(null, '', '#/settings/documents/new/passport');
+      render();
+      await waitFor(() => document.querySelector('.doc-form'));
+      await localRepository.saveDocuments({
+        version: 2,
+        items: [
+          { id: 'd1', category: 'document', type: 'passport', fields: { fullName: 'A' } },
+          { id: 'd2', category: 'document', type: 'passport', fields: { fullName: 'B' } },
+        ],
+      });
+      const form = document.querySelector('.doc-form');
+      form.elements.fullName.value = 'C';
+      form.requestSubmit();
+      await waitFor(() => location.hash === '#/settings/documents');
+      const docNames = (await localRepository.readDocuments()).documents.items.map(item => item.fields.fullName);
+
+      // 9. Deleting draft from Trip tab stays on Chat tab after next frame.
+      history.replaceState(null, '', '#/new');
+      render();
+      planState.text = '草稿';
+      planState.messages.push({ role: 'user', content: '草稿' });
+      await planner.storeDraft();
+      planner.paintPlanTab('trip', false);
+      document.querySelector('[data-action="plan-delete-draft"]').click();
+      await waitFor(() => !planState.draftId);
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 110)));
+      const afterDeleteTab = planState.tab;
+
+      return [
+        preservedEdit, navHiddenOnReset, homeActive, toastKept, navExpanded,
+        clearedPick, memIdReset, menuCleared, dataReplaced, docNames, afterDeleteTab,
+      ];
+    });
+    assert.deepEqual(actual, [
+      '编辑中未保存', true, true, true, true,
+      [null, null], true, true, true, ['A', 'B', 'C'], 'chat',
     ]);
   });
 });

@@ -654,13 +654,13 @@ public class MainActivity extends Activity {
             webView.evaluateJavascript("window.__redPandaSystemBack && window.__redPandaSystemBack()", new android.webkit.ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String value) {
-                    boolean handled = "true".equals(value);
-                    if (!handled) {
-                        if (webView != null && webView.canGoBack()) {
-                            webView.goBack();
-                        } else {
-                            finish();
-                        }
+                    if ("true".equals(value)) return;
+                    // A false result explicitly marks the root of the app.
+                    // Only fall back to native history before the JS handler loads.
+                    if (!"false".equals(value) && webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        finish();
                     }
                 }
             });

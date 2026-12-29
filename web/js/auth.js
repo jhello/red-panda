@@ -1,6 +1,6 @@
 'use strict';
 
-(window.RedPanda ||= {}).createAuth = function createAuth({
+(window.RedPanda = window.RedPanda || {}).createAuth = function createAuth({
   STORAGE, app, toastEl, state, getLocale, t, authLanguageSwitcher, esc, fmtDate, normalizeServer,
   defaultServer, toast, showError, hideError, setBusy, router, parseRoute, navigate, replaceHash,
   remoteApi, pingServer, ensureServer, signIn, cancelLogin, clearToken, render, init, currentPage,

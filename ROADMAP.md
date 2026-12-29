@@ -2,26 +2,19 @@
 
 ## 当前阶段
 
+架构、性能与 Bug 优化（A 至 F 批及最终全量代码审核修复，共享前端 v94）已全部完成并通过 233/233 自动化回归。完整汇总见[完成报告](docs/reports/2026-12-30-architecture-performance-bugfix-completion-report.md)；真机与正式签名包验证不在本轮范围内。
+
 已完成 **第 1、2、3 阶段（安全加固、模块化拆分、离线优先与媒体存储优化）** 的代码开发、自动化验证与 Android 真机回归；PR #2 复核中发现的问题已修复并提交，CI/CD 配置已补齐。下一步可确认是否开启第 4 阶段产品功能。
 
 ## 已完成
 
-### 架构、性能与 Bug 优化计划 · C 批
+### 架构、性能与 Bug 优化 · 完成与最终审核修复（A–F 批 · v94）
 
-- 2026-12-30 00:17 完成 [09--12 的模块拆分、页面生命周期、请求边界与会话续期](docs/plans/2026-12-29-architecture-performance-bugfix.md#c-批验收记录)。新增 13 个顺序加载的前端模块，`app.js` 从 9,194 行减到 1,512 行。旧版升级失败仍可离线重开，业务数据继续按账号保存在 IndexedDB。
-- 修复登录交错时进入旧账号、读取证件失败后误覆盖、重试重复保存、导入预览串页及旧回调影响新页面。SQLite 在同一事务内续期，固定每毫秒认证 10 次时，100 次请求的更新行数从 200 降到 20，保留毫秒精度。
-- Node.js 22.24.0 和 26.9.0 各 168/168 通过。三语 54 组网页截图与 B 批逐字节一致。SDK 36 调试 APK 在 Android 12 模拟器 WebView 91 通过 23 个脚本装载、系统返回、离线启动及重连。仅对旧 Android WebView 补规划页高度回退，输入和软键盘已实测。未测真机、正式构建及真实外部服务。
-
-### 架构、性能与 Bug 优化计划 · B 批
-
-- 2026-12-29 23:41 完成 [05--08 和 11 的本地读写接口](docs/plans/2026-12-29-architecture-performance-bugfix.md#b-批验收记录)。与 A 批对照，两段行程共 1,000 条回忆时，列表创建的图片链接从 3,000 个降到 6 个。12 MiB 备份的预览峰值从 317.41 MiB 降至 199.80 MiB，确认写入耗时从 8.7 ms 变为 9.3 ms，均为三轮中位数。
-- Google 选点的模拟上游请求从 3 次降至 2 次，重连只同步一次会话。静态资源支持条件请求，离线首次打开宽屏背景可显示对应 JPG。保留原有界面、数据库结构和备份格式。
-- Node.js 22.24.0 和 26.9.0 各 131/131 通过，三语 21 组静态截图与 A 批逐字节一致。SDK 36 调试 APK 在 Android 12 模拟器 WebView 91 通过系统文件选择器备份往返。未验证真机、正式构建和真实地图服务。
-
-### 架构、性能与 Bug 优化计划 · A 批
-
-- 2026-12-29 23:17 完成 [01--04 和 11 的本地请求保护](docs/plans/2026-12-29-architecture-performance-bugfix.md#a-批验收记录)。修复重复删除、跨账号回写、时间选择丢失与回忆重试重复等问题。草稿改存账号库，旧共用草稿和笔记保留原件，不自动认领。
-- Node.js 22.24.0 和 26.9.0 各 100/100 通过，11 个共享脚本逐文件检查通过。三语 15 组静态截图与基线一致。浏览器离线升级及 Android 12 模拟器 WebView 91 回归通过。调试 APK 临时使用 SDK 37.0 编译，目标版本 36，未验证正式构建和真机。
+- 2026-12-30 完成全部 A–F 批改造及最终代码审核高/中/低优先级修复，详见[综合完成报告](docs/reports/2026-12-30-architecture-performance-bugfix-completion-report.md)。
+- **A–C 批（`6ddc97e` / `37caeb2` / `4e343fe`）**：修复重复删除、跨账号回写、时间选择丢失与回忆重试重复；统一主键与冲突保护，回忆列表媒体链接由 3,000 降至 6，流式导出并由 Android 后台复制，Google 选点上游请求由 3 次降至 2 次，静态资源支持 `304` 与宽屏离线回退；将 `web/app.js` 拆分为 13 个顺序加载模块并彻底隔离 `localRepository` / `remoteApi`，清理页面监听器与计时器，SQLite 会话续期合入单事务。
+- **D–F 批（v92–v94）**：暂停旧版设备共用库自动认领并保留原件（[旧库人工恢复方案](docs/plans/2026-12-30-legacy-data-recovery.md)待评审）；补齐同源多标签页换号隔离、未定归期行程与手势双向滑回、Android 根页面返回退出；回忆重开由 57.1 ms 降至 10.4 ms，48 MiB 单附件预览内存峰值由 610.91 MiB 降至 295.53 MiB；旧备份合并保留未携带本机附件，导入后同步昵称/常用地址并防旧页覆盖，确认事务内复核行程关联；修复三语单复数与旧 WebView 顶栏/底栏避让。
+- **最终代码审核修复**：旧版离线升级回退兼容 `v88`/`v89`/`v90` 及无 SW 旧 HTML 动态加载；IndexedDB 事务提交前复核会话并中止回滚；后台重连跳过编辑中页面避免清空表单；修复旅程菜单态隐藏底栏、规划选点状态泄漏、回忆重试跳错详情、Google Maps `loading=async` 引导桩恢复、证件原子合并、备份提交并发锁与 `settings` 校验、路由/底栏状态修正并清除全部 `||=` 语法。
+- **验证**：24 个共享前端脚本逐文件 `node --check` 通过；`cd server && node --test` 共 **233 / 233** 全部通过（含新增 5 组回归用例）。
 
 ### 行程页顶端下拖卡片边缘（已验证）
 - 行程页滚动到顶端后继续下拖时，卡片边缘从第一个像素起即可见：独立的卡片层绘制完整水平上边缘、上方两个圆角、描边与阴影；滚动容器不再承担边框/背景，避免 `mask` / `clip-path` 裁切导致圆角变形。下拖期间立即取消顶部渐隐遮罩，松手后恢复正常渐隐。
@@ -128,11 +121,11 @@
 
 ## 进行中 / 待验证
 
+- **已知限制**　E 批首台临时模拟器曾出现 LevelDB 损坏和测试库重建，v92 与 v93 均受影响。第二台及 F 批模拟器未复现，根因未明。该记录不阻塞本轮验收。
 - [x] Android 端改动编译与真机验证：`./scripts/build-android.sh` 构建通过；手机完成登录、建行程、存回忆、AI 回忆、三语切换、数据页、导出 / 导入与备份桥并发测试，无崩溃或控制台错误。
 
 ## 待办（后续排期）
 
-- [ ] [架构、性能与 Bug 优化计划](docs/plans/2026-12-29-architecture-performance-bugfix.md#实施后的检查清单) 剩余 D 批。重点补齐冷启动与重复打开的性能对照、跨端操作、手势与动效回归。
 - [ ] 本地文件链接与可选传输打包：所有本地文件（例如回忆中的照片 / 视频）**文件内容不写入数据库**，仅保存指向本地文件的链接及必要元数据（路径 / URI、文件名、类型、大小、修改时间、可选内容哈希）。（用户提出，待排期，后续再补充）
   - 本地文件被移动、改名、删除或访问权限失效时，标记链接失效并提示用户**重新链接**；移动文件本身不能保证自动跟踪。
   - 更换设备或分享给别人时可选择**不带文件**或**带文件**：不带文件仅迁移数据与链接，目标设备需自行提供文件并重新链接；带文件时在本地打包，上传服务器临时中转，再由目标设备 / 接收方下载。
@@ -161,6 +154,9 @@
 
 ## 最近验证
 
+- 2026-12-30 02:08 F 批在 Node.js 22.24.0 和 26.9.0 各 127/127 通过，无跳过。Chrome 离线合并后重新导出，照片与视频逐字节一致。真实 v93 升级中断可回退，恢复后可离线启动 v94。Android 12 模拟器覆盖安装并重启后，图文、视频、地址和行程关联仍在。未测真机、正式包和真实外部服务。
+- 2026-12-30 01:48 E 批在 Node.js 22.24.0 和 26.9.0 各 104/104 通过，无跳过。Chrome 通过三语布局、备份失败与离线升级测试。Android 12 模拟器 WebView 91 通过 40 秒视频导入、播放和重启，与断网网页往返后附件逐字节一致。未测真机、正式签名包或真实外部服务。
+- 2026-12-30 00:56 D 批在 Node.js 22.24.0 和 26.9.0 各 184/184 通过，均无跳过。24 个共享脚本逐文件检查通过。三语双主题 138 对 PNG 与基线一致。Chrome 验证 v90、v91 升级中断与恢复，Android 12 模拟器 WebView 91 验证离线冷启动、重连、换号、系统返回及与 HTML5 双向备份。未测真机、正式构建和真实外部服务。
 - 2026-12-03：已回答过的问题再次提问时，控件预置之前的回答并提供「与之前相同，不修改」。地址：`addrOptSame`（与之前相同，不修改 / Same as before, no change / Wie bisher, nicht ändern）对 `kind==='return'`/`kind==='depart'` 都提供；`same` 时保留该题之前回答（`return`→`returnAddress`、`depart`→`departAddress`）不改动；再次进入 `kind==='return'`/`kind==='depart'` 时把控件预置为 `returnAddress`/`departAddress`（`return` `type='same'`、`depart` `type='frequent'`）。时间：`askTime` 不再强制 `mode='range'`；`timeChoiceMarkup`/`readTimeChoice` 用 `stored`(`departDateRange`/`departTimeRange`/`returnDateRange`/`returnTimeRange`) 推导 `storedMode`（`uncertain`→暂不确定、`allDay`→全天），未显式切换则用之前回答；日期/时间字段已用 `stored` 预置，`timeOptUncertain`/`timeOptAllDay` 据 `stored` 激活。`node --check` 通过；`cd server && node --test` 通过（76/76）；`./scripts/build-android.sh` 构建；`adb install -r` 真机安装成功并启动无崩溃。
 - 2026-12-03：行程表格分隔线重新设计，不再全部一样长。`.plan-vertical-table` 默认无边框；顶层行（目的地 / 小节标题）整行通长 `1px var(--line)`；从属行 `th.plan-subordinate`（最早/最晚/时间/地址）分隔线 `dashed` + `var(--line-soft,var(--line))`、`+td` 左缩进短线 `border-bottom-left-radius`；`th.plan-section-header` 仍无线。`node --check` 通过；`cd server && node --test` 通过（76/76）；`./scripts/build-android.sh` 构建；`adb install -r` 真机安装成功并启动无崩溃。
 - 2026-12-03：修改地址的「先问是否要改」控件 + 返回地址选择可提交/可改选。① 修改出发地址(`kind==='depart'`)后不再直接 `await-return`→`[[ASK_RETURN]]`→`addressPrompt='return'`；改为 `addressPrompt='return-confirm'` 控件 `plan-addr-option` `modify-yes`/`modify-no`（`plan.modifyYes`/`modifyNo` 三语）+ 提示 `plan.askReturnModify`，`submitPlanAddressChoice` `kind==='return-confirm'`：`modify-yes`→`addressPrompt='return'` 展开地址选择，`modify-no`→保留原返回地址进 `startTimeFlow`。② `addrOptSkip` 等返回地址选项在 `kind==='return'` 下可提交、可重选（`submitPlanAddressChoice` `kind==='return'`→`startTimeFlow`）。三语词典对齐。`node --check` 通过；`cd server && node --test` 通过（76/76）；`./scripts/build-android.sh` 构建；`adb install -r` 真机安装成功并启动无崩溃。
@@ -178,6 +174,9 @@
 - 2026-12-03：行程「表格」页调整。① 未规划前表格页原有两个圆角矩形框（`.plan-item plan-summary` + 每目的地 `.plan-item`），现只保留「摘要」这一个圆角矩形框，移除每个目的地各自成表的第二张 `.plan-item`（`itemCards`）。② 「摘要」标题写在框外边：`<h3 class=plan-summary-title>` 移出 `.plan-item`，外层包 `.plan-summary-group`。③ `出发` / `返回`（`fieldDeparture` / `fieldReturnTrip`）在用户回答之前没有时间/地址信息时不再输出空 `<th>…</th><td></td></tr>` 表头，`summarySection` 返回空串。`node --check web/*.js web/js/*.js` 通过；`cd server && node --test` 通过（76/76）；`./scripts/build-android.sh` 构建通过；`adb install -r` 真机安装成功并启动无崩溃。
 - 2026-12-03：修复创建行程时「用户明确说不需要帮忙规划旅程（如不需要帮我规划旅程）」仍被询问出发地的问题。根因：前端仅在点击「暂时不用」按钮时进入 `plan-declined`，手打说法不被识别；`wantsPlan` 判断 `规划|…|plan` 会把「不需要帮我规划旅程」里的「规划/帮我规划」子串误判为要规划；离线 mock AI 的 `askedPlan` 同样按子串把「不需要帮我规划旅程」误判为 `帮我规划旅程` 并追加 `[[ASK_DEPART]]`。修复：前端新增否定优先的 `declinesPlanning` / `wantsPlanning`（zh/en/de），手打明确拒绝时置 `plan-declined`、不进入地址流程、过滤 `[[ASK_PLAN]]/[[ASK_DEPART]]/[[ASK_RETURN]]`，用户之后明确要求规划仍放行；`plan-declined` 下过滤重新询问地址的 `wantsPlan` 判断改为 `wantsPlanning`；三语 `plan.chatSystem` 增加「用户说不需要规划则不问出发/返回地址、不附加规划标记，仅做目的地介绍」；离线 mock 三语对称处理，仍保留目的地简介。新增 `server/test/ai-no-plan.test.js`（5 例）。`node --check web/*.js web/js/*.js` 通过；`cd server && node --test` 通过（76/76）；`./scripts/build-android.sh` 构建通过；`adb install -r` 真机安装成功并启动无崩溃。
 - 2026-12-01：设置页、子页与行程 / 旅程 / 回忆等普通长页面在内容超出屏幕时，上下边缘按实际滚动位置渐隐，短页面不淡化；顶部从屏幕最上沿淡入到系统通知栏下沿，吸顶标题栏保持清晰，底部导航栏上方渐隐，地图选点全屏浮层打开时暂停；主题 / 语言 / 地区偏好切换后保留滚动位置。`node --check web/*.js web/js/*.js` 与 `cd server && node --test` 通过（69/69），`./scripts/build-android.sh` 构建通过；`ELI AN00` 真机（无线调试）确认设置页滚动、标题栏页面与底部导航页面的边缘渐变及滚动位置保持正常，测试后已恢复正式构建与默认地区偏好。
+
+## 早期验证记录
+
 - 2026-12-01：「设置 → 语言与地区」新增日期格式、时间格式、货币符号、千位分隔符与小数点选项及实时预览；三语标题 / 选项文案齐全，切换后 `localStorage` 与 IndexedDB 资料同步更新，刷新后保持，行程日期与时间分别按日期格式及 12/24 小时制显示。`node --check web/*.js web/js/*.js` 与 `cd server && node --test` 通过（69/69），`./scripts/build-android.sh` 构建通过；`ELI AN00` 真机（无线调试）确认设置入口更名、日期 / 时间 / 货币 / 数字选项切换与预览正确，测试后已恢复正式构建与默认地区偏好。
 - 2026-11-30：用户首次说出目的地后，小熊猫先做 2-4 句图文简介，再通过 `[[ASK_PLAN]]` 选项询问是否需要规划旅程；选择“帮我规划旅程”后进入出发/返回地址流程，选择“暂时不用”后恢复聊天输入框且不再重复弹出规划/地址选项。真机 `ELI AN00`（`192.168.10.51`）确认；`node --check` 与 `cd server && node --test` 通过（68/68），`./scripts/build-android.sh` 构建通过。
 - 2026-11-30：聊天界面改为从上向下堆起，第一条消息显示在屏幕上方，不再贴底显示；真机 `ELI AN00`（`192.168.10.51`）确认消息顺序正确；`node --check` 与 `cd server && node --test` 通过（68/68），`./scripts/build-android.sh` 构建通过。
