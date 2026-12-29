@@ -496,7 +496,7 @@
 
         const memories = tx.objectStore('memories');
         for (const memory of await requestResult(memories.getAll())) {
-          if (memory.journeyId == null || String(memory.journeyId) !== id) continue;
+          if (memory.journeyId == null || String(memory.journeyId) !== String(id)) continue;
           (memory.media || []).forEach((item, index) => release.push([item.id, memory.id, index]));
           memories.delete(memory.id);
         }
@@ -523,12 +523,14 @@
 
     // The list needs counts and at most three photos per visible journey.
     // Build URLs only after the transaction commits and its owner is rechecked.
-    async function memoryOverview() {
+    async function memoryOverview(isCurrent) {
       const [journeys, rows] = await transaction(['journeys', 'memories'], 'readwrite', (tx) => Promise.all([
         readJourneys(tx),
         requestResult(tx.objectStore('memories').getAll()),
       ]));
       const counts = Object.create(null);
+      // A read may finish after its page released the previous media links.
+      if (isCurrent && !isCurrent()) return { journeys: [], counts, thumbsByJourney: new Map() };
       const thumbsByJourney = new Map(journeys.map((journey) => [String(journey.id), []]));
       for (const memory of rows) {
         if (memory.journeyId == null) continue;
@@ -548,13 +550,14 @@
 
     // The legacy route also returns counts across all active journeys.
     // Detail and recap need only the selected journey, resolved by primary key.
-    async function readMemories(journeyId, { includeCounts = false, includeUrls = true } = {}) {
+    async function readMemories(journeyId, { includeCounts = false, includeUrls = true, isCurrent } = {}) {
       const { journey, journeys, rows } = await transaction(['journeys', 'memories'], 'readonly', async (tx) => {
         const journey = journeyId == null ? null : await activeJourney(tx, journeyId);
         const journeys = includeCounts || !journey ? await journeyRows(tx.objectStore('journeys')) : [];
         const rows = await requestResult(tx.objectStore('memories').getAll());
         return { journey, journeys, rows };
       });
+      if (isCurrent && !isCurrent()) return { journey, memories: [], counts: {} };
       const deleted = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
       const counts = Object.create(null);
       const selected = journey ? String(journey.id) : null;
@@ -615,117 +618,145 @@
       });
     }
 
-    /** Local paths never fall through to the remote API. */
+    async function listJourneys({ includeDeleted = false, onlyDeleted = false } = {}) {
+      const mode = includeDeleted || onlyDeleted ? 'readonly' : 'readwrite';
+      const journeys = await transaction('journeys', mode, (tx) => readJourneys(tx, includeDeleted, onlyDeleted));
+      return { journeys };
+    }
+
+    async function getJourney(id) {
+      const journey = await transaction('journeys', 'readonly', (tx) => activeJourney(tx, id));
+      return { journey };
+    }
+
+    async function createJourney(data) {
+      const journey = buildLocalJourney(data);
+      await transaction('journeys', 'readwrite', (tx) => addGeneratedRecord(tx.objectStore('journeys'), journey));
+      return { journey };
+    }
+
+    function updateJourney(id, changes, restore = false) {
+      return transaction('journeys', 'readwrite', async (tx) => {
+        const store = tx.objectStore('journeys');
+        const journey = await findRecord(store, id);
+        if (!journey || (journey.deleted_at && !restore)) {
+          throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+        }
+        const updated = buildLocalJourney(changes, journey);
+        if (restore) delete updated.deleted_at;
+        store.put(updated);
+        return { journey: updated };
+      });
+    }
+
+    async function createMemory({ journeyId, note = '', blob }, expectedJourneyId) {
+      note = String(note ?? '').trim();
+      const media = blob === undefined ? [] : [mediaRecord(blob)];
+      if (!note && !media.length) throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
+      return transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
+        const journey = await memoryJourney(tx, journeyId, expectedJourneyId);
+        const memory = { id: makeId(), journeyId: journey?.id ?? null, note, createdAt: new Date().toISOString(), media };
+        await addGeneratedRecord(tx.objectStore('memories'), memory);
+        return { memory };
+      });
+    }
+
+    async function deleteMemory(id, expectedJourneyId) {
+      const memory = await changeMemory(id, { remove: true }, expectedJourneyId);
+      (memory.media || []).forEach((item, index) => revokeMediaObjectUrl(item.id, memory.id, index));
+      return {};
+    }
+
+    async function readDocuments() {
+      const saved = await transaction('settings', 'readonly', (tx) => requestResult(tx.objectStore('settings').get('documents')));
+      return { documents: saved?.documents || null };
+    }
+
+    async function saveDocuments(documents) {
+      await storePut('settings', { id: 'documents', documents });
+      return { documents };
+    }
+
+    function updateProfile(changes) {
+      return transaction('settings', 'readwrite', async (tx) => {
+        const store = tx.objectStore('settings');
+        const existing = await requestResult(store.get('profile')) || { id: 'profile' };
+        if (changes.displayName !== undefined) {
+          const displayName = String(changes.displayName || '').trim();
+          if (!displayName || displayName.length > 40) {
+            throw new ApiError(t('api.nicknameLength'), 400, 'validation_error');
+          }
+          existing.displayName = displayName;
+          existing.displayNameCustom = true;
+        }
+        for (const field of ['locale', 'usualOrigin', ...REGION_FIELDS]) {
+          if (changes[field] !== undefined) existing[field] = changes[field];
+        }
+        store.put(existing);
+        return existing;
+      });
+    }
+
+    async function saveOrigins(origins) {
+      const { usualOrigin } = await updateProfile({ usualOrigin: origins });
+      return { usualOrigin };
+    }
+
+    // A v90 entry cached during a partial upgrade still uses local paths.
+    // Keep this adapter entirely inside the repository. No network fallback.
     async function localDataApi(apiPath, options = {}) {
+      if (!getUser()) throw new ApiError(t('api.sessionExpired'), 401, 'unauthorized');
       const method = options.method || 'GET';
+      const { expectedJourneyId } = options;
       const url = new URL(apiPath, 'http://local.invalid');
       const p = url.pathname;
       const body = options.body || {};
-
-      if (p === '/api/journeys' && method === 'GET') {
-        const includeDeleted = url.searchParams.get('deleted') === '1';
-        const onlyDeleted = url.searchParams.get('deletedOnly') === '1';
-        const mode = includeDeleted || onlyDeleted ? 'readonly' : 'readwrite';
-        const journeys = await transaction('journeys', mode, (tx) => readJourneys(tx, includeDeleted, onlyDeleted));
-        return { journeys };
+      if (p === '/api/journeys') {
+        if (method === 'GET') return listJourneys({
+          includeDeleted: url.searchParams.get('deleted') === '1',
+          onlyDeleted: url.searchParams.get('deletedOnly') === '1',
+        });
+        if (method === 'POST') return createJourney(body);
       }
-      if (p === '/api/journeys' && method === 'POST') {
-        const journey = buildLocalJourney(body);
-        await transaction('journeys', 'readwrite', (tx) => addGeneratedRecord(tx.objectStore('journeys'), journey));
-        return { journey };
+      const journey = /^\/api\/journeys\/([^/]+)$/.exec(p);
+      if (journey) {
+        if (method === 'GET') return getJourney(journey[1]);
+        if (method === 'PUT') return updateJourney(journey[1], body, body.__restore);
+        if (method === 'DELETE') return deleteJourney(journey[1], url.searchParams.get('force') === '1');
       }
-
-      let match = /^\/api\/journeys\/([^/]+)$/.exec(p);
-      if (match) {
-        const id = match[1];
+      if (p === '/api/memories') {
         if (method === 'GET') {
-          const journey = await transaction('journeys', 'readonly', (tx) => activeJourney(tx, id));
-          return { journey };
+          const { memories, counts } = await readMemories(url.searchParams.get('journeyId'), { includeCounts: true });
+          return { memories, counts };
         }
-        if (method === 'PUT') {
-          return transaction('journeys', 'readwrite', async (tx) => {
-            const store = tx.objectStore('journeys');
-            const journey = await findRecord(store, id);
-            if (!journey || (journey.deleted_at && !body.__restore)) {
-              throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
-            }
-            const updated = buildLocalJourney(body, journey);
-            if (body.__restore) delete updated.deleted_at;
-            store.put(updated);
-            return { journey: updated };
-          });
+        if (method === 'POST') return createMemory(body, expectedJourneyId);
+      }
+      const memory = /^\/api\/memories\/([^/]+)(\/media)?$/.exec(p);
+      if (memory && memory[2] && method === 'POST') {
+        const row = await changeMemory(memory[1], { blobs: [body] }, expectedJourneyId);
+        const index = row.media.length - 1;
+        const item = row.media[index];
+        return { media: { ...item, url: mediaObjectUrl(item, row.id, index) } };
+      }
+      if (memory && !memory[2]) {
+        if (method === 'PUT') return { memory: await changeMemory(memory[1], { note: body.note }, expectedJourneyId) };
+        if (method === 'DELETE') return deleteMemory(memory[1], expectedJourneyId);
+      }
+      if (p === '/api/me/documents' && method === 'GET') return readDocuments();
+      if (method === 'PUT') {
+        if (p === '/api/me/documents') return saveDocuments(body.documents ?? null);
+        if (p === '/api/me/usual-origin') return saveOrigins(body.origins);
+        if (p === '/api/me/profile') {
+          const { displayName } = await updateProfile({ displayName: body.displayName ?? '' });
+          return { displayName };
         }
-        if (method === 'DELETE') return deleteJourney(id, url.searchParams.get('force') === '1');
-      }
-
-      if (p === '/api/memories' && method === 'GET') {
-        const journeyId = url.searchParams.get('journeyId');
-        const { memories, counts } = await readMemories(journeyId, { includeCounts: true });
-        return { memories, counts };
-      }
-      if (p === '/api/memories' && method === 'POST') {
-        const note = String(body.note ?? '').trim();
-        const media = body.blob === undefined ? [] : [mediaRecord(body.blob)];
-        if (!note && !media.length) throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
-        return transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
-          const journey = await memoryJourney(tx, body.journeyId, options.expectedJourneyId);
-          const memory = { id: makeId(), journeyId: journey?.id ?? null, note, createdAt: new Date().toISOString(), media };
-          await addGeneratedRecord(tx.objectStore('memories'), memory);
-          return { memory };
-        });
-      }
-
-      match = /^\/api\/memories\/([^/]+)(\/media)?$/.exec(p);
-      if (match && (match[2] ? method === 'POST' : method === 'DELETE' || method === 'PUT')) {
-        const memory = await changeMemory(match[1], method === 'POST' ? { blobs: [body] }
-          : method === 'PUT' ? { note: body.note } : { remove: true }, options.expectedJourneyId);
-        if (method === 'PUT') return { memory };
-        if (method === 'POST') {
-          const index = memory.media.length - 1;
-          const media = memory.media[index];
-          return { media: { ...media, url: mediaObjectUrl(media, memory.id, index) } };
+        if (p === '/api/me/locale' || p === '/api/me/region') {
+          const keys = p === '/api/me/locale' ? ['locale'] : REGION_FIELDS;
+          await updateProfile(Object.fromEntries(keys.map(key => [key, body[key]])));
+          return {};
         }
-        (memory.media || []).forEach((item, index) => revokeMediaObjectUrl(item.id, memory.id, index));
-        return {};
       }
-
-      if (p === '/api/me/documents' && method === 'GET') {
-        const saved = await transaction('settings', 'readonly', (tx) => requestResult(tx.objectStore('settings').get('documents')));
-        return { documents: saved?.documents || null };
-      }
-      if (method === 'PUT' && p === '/api/me/documents') {
-        const documents = body.documents ?? null;
-        await transaction('settings', 'readwrite', (tx) => tx.objectStore('settings').put({ id: 'documents', documents }));
-        return { documents };
-      }
-      if (method === 'PUT' && ['/api/me/profile', '/api/me/locale', '/api/me/usual-origin', '/api/me/region'].includes(p)) {
-        return transaction('settings', 'readwrite', async (tx) => {
-          const store = tx.objectStore('settings');
-          const existing = await requestResult(store.get('profile')) || { id: 'profile' };
-          const result = {};
-          if (p === '/api/me/profile') {
-            const displayName = String(body.displayName || '').trim();
-            if (!displayName || displayName.length > 40) {
-              throw new ApiError(t('api.nicknameLength'), 400, 'validation_error');
-            }
-            existing.displayName = displayName;
-            existing.displayNameCustom = true;
-            result.displayName = displayName;
-          } else if (p === '/api/me/locale') {
-            existing.locale = body.locale;
-          } else if (p === '/api/me/usual-origin') {
-            existing.usualOrigin = body.origins;
-            result.usualOrigin = body.origins;
-          } else {
-            for (const field of REGION_FIELDS) {
-              if (body[field] !== undefined) existing[field] = body[field];
-            }
-          }
-          store.put(existing);
-          return result;
-        });
-      }
-      return null;
+      throw new ApiError(t('api.not_found'), 405, 'method_not_allowed');
     }
 
     return {
@@ -737,6 +768,20 @@
       storePut,
       storeDelete,
       transaction,
+      listJourneys,
+      getJourney,
+      createJourney,
+      updateJourney,
+      restoreJourney: id => updateJourney(id, {}, true),
+      deleteJourney: id => deleteJourney(id, false),
+      purgeJourney: id => deleteJourney(id, true),
+      createMemory,
+      updateMemory: (id, note, journeyId) => changeMemory(id, { note }, journeyId),
+      deleteMemory,
+      readDocuments,
+      saveDocuments,
+      updateProfile,
+      saveOrigins,
       memoryOverview,
       readMemories,
       appendMedia: (id, blobs, expectedJourneyId) => changeMemory(id, { blobs }, expectedJourneyId),

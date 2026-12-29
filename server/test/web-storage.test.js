@@ -15,12 +15,12 @@ test('本地行程与回忆（真实 IndexedDB）', {
         const path = '/api/journeys/' + id;
         await putRecord('journeys', { id, name: '原行程' });
         await putRecord('memories', { id, journeyId: id, note: '原备注', media: [] });
-        const { journey } = await api(path, { method: 'PUT', body: { name: '修改' } });
-        const { memory } = await api('/api/memories', { method: 'POST', body: { journeyId: String(id), note: '关联' } });
-        await api('/api/memories/' + id + '/media', { method: 'POST', body: new Blob(['photo']) });
-        await api(path, { method: 'DELETE' });
+        const { journey } = await localRepository.localDataApi(path, { method: 'PUT', body: { name: '修改' } });
+        const { memory } = await localRepository.localDataApi('/api/memories', { method: 'POST', body: { journeyId: String(id), note: '关联' } });
+        await localRepository.localDataApi('/api/memories/' + id + '/media', { method: 'POST', body: new Blob(['photo']) });
+        await localRepository.localDataApi(path, { method: 'DELETE' });
         const blocked = await localRepository.readMemories(id).catch(error => error.code);
-        await api(path, { method: 'PUT', body: { __restore: true } });
+        await localRepository.localDataApi(path, { method: 'PUT', body: { __restore: true } });
 
         let file;
         window.showSaveFilePicker = async ({ suggestedName }) => {
@@ -30,20 +30,20 @@ test('本地行程与回忆（真实 IndexedDB）', {
             async close() { file = new File(chunks, suggestedName); },
           }) };
         };
-        await exportBackup();
+        await database.exportBackup();
         const purge = async () => {
-          await api(path, { method: 'DELETE' });
-          await api(path + '?force=1', { method: 'DELETE' });
+          await localRepository.localDataApi(path, { method: 'DELETE' });
+          await localRepository.localDataApi(path + '?force=1', { method: 'DELETE' });
         };
         await purge();
-        await commitImport(await prepareImport(file));
-        const [keys, record] = await transaction(['journeys', 'memories'], 'readonly', async tx => {
+        await database.commitImport(await database.prepareImport(file));
+        const [keys, record] = await localRepository.transaction(['journeys', 'memories'], 'readonly', async tx => {
           const keys = await localRepository.recordKeys(tx.objectStore('journeys'));
           const record = await localRepository.findRecord(tx.objectStore('memories'), String(id));
           return [keys, record];
         });
         const photo = await record.media[0].blob.text();
-        results.push([journey.id, memory.journeyId, blocked, (await api(path)).journey.name, keys, record.id, record.journeyId, photo]);
+        results.push([journey.id, memory.journeyId, blocked, (await localRepository.localDataApi(path)).journey.name, keys, record.id, record.journeyId, photo]);
         await purge();
       }
       return results;
@@ -60,13 +60,13 @@ test('本地行程与回忆（真实 IndexedDB）', {
         await putRecord('memories', { id, journeyId: id, note: typeof id, media: [] });
       }
       const codes = await Promise.all([
-        api('/api/journeys/7'),
-        api('/api/journeys/7', { method: 'PUT', body: { name: '错写' } }),
-        api('/api/journeys/7', { method: 'DELETE' }),
+        localRepository.localDataApi('/api/journeys/7'),
+        localRepository.localDataApi('/api/journeys/7', { method: 'PUT', body: { name: '错写' } }),
+        localRepository.localDataApi('/api/journeys/7', { method: 'DELETE' }),
         localRepository.memoryOverview(),
         localRepository.readMemories(7),
         localRepository.appendMedia('7', [new Blob(['wrong'])]),
-        api('/api/memories/7', { method: 'DELETE' }),
+        localRepository.localDataApi('/api/memories/7', { method: 'DELETE' }),
         localRepository.storePut('journeys', { id: 7, name: '错写' }),
         localRepository.storeDelete('memories', '7'),
       ].map(p => p.catch(error => error.code)));
@@ -75,8 +75,8 @@ test('本地行程与回忆（真实 IndexedDB）', {
       clearToken();
       const denied = await localRepository.memoryOverview().catch(error => error.code);
       state.user = owner;
-      const journeys = await storeAll('journeys');
-      const memories = await storeAll('memories');
+      const journeys = await localRepository.storeAll('journeys');
+      const memories = await localRepository.storeAll('memories');
       return [codes, await pending, denied, requests,
         journeys.map(j => [j.id, j.name, !!j.deleted_at]),
         memories.map(m => [m.id, m.journeyId, m.note, m.media.length])];
@@ -117,9 +117,9 @@ test('本地行程与回忆（真实 IndexedDB）', {
       }
       const { counts, thumbsByJourney } = await localRepository.memoryOverview();
       const previews = await Promise.all(['7', 'b'].map(key => readBlobUrl(thumbsByJourney.get(key)[0].url)));
-      const { memories } = await api('/api/memories');
+      const { memories } = await localRepository.localDataApi('/api/memories');
       const rows = await Promise.all(memories.map(async m => [m.id, m.journeyId, await readBlobUrl(m.media[0].url)]));
-      const deletion = await api('/api/memories/7', { method: 'DELETE' }).catch(error => error.code);
+      const deletion = await localRepository.localDataApi('/api/memories/7', { method: 'DELETE' }).catch(error => error.code);
 
       await putRecord('journeys', { id: '7', name: '同文本另一行程' });
       clearMediaObjectUrls();
@@ -128,9 +128,9 @@ test('本地行程与回忆（真实 IndexedDB）', {
       URL.createObjectURL = blob => { urls++; return create(blob); };
       const failures = await Promise.all([
         localRepository.memoryOverview(), localRepository.readMemories(null), localRepository.readMemories('7'),
-        api('/api/memories'), api('/api/memories?journeyId=b'),
+        localRepository.localDataApi('/api/memories'), localRepository.localDataApi('/api/memories?journeyId=b'),
       ].map(p => p.catch(error => error.code)));
-      return [counts, previews, rows, deletion, (await storeAll('memories')).length, failures, urls];
+      return [counts, previews, rows, deletion, (await localRepository.storeAll('memories')).length, failures, urls];
     });
     assert.deepEqual(result, [
       { 7: 1, b: 1 }, ['数字', '字符串'], [[7, 7, '数字'], ['7', 'b', '字符串']],
@@ -153,7 +153,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
         Math.random = random;
       }
       const failure = await localRepository.appendMedia(1, [new Blob(['C']), new Blob([])]).catch(error => error.code);
-      const [{ media }] = await storeAll('memories');
+      const [{ media }] = await localRepository.storeAll('memories');
       return [failure, new Set(media.map(item => String(item.id))).size, await Promise.all(media.map(item => item.blob.text()))];
     });
     assert.deepEqual(result, ['validation_error', 3, ['old', 'A', 'B']]);
@@ -171,8 +171,8 @@ test('本地行程与回忆（真实 IndexedDB）', {
       Math.random = () => 0.5;
       try {
         await Promise.all(['A', 'B'].map(async name => {
-          const { journey } = await api('/api/journeys', { method: 'POST', body: { name } });
-          const { memory } = await api('/api/memories', {
+          const { journey } = await localRepository.localDataApi('/api/journeys', { method: 'POST', body: { name } });
+          const { memory } = await localRepository.localDataApi('/api/memories', {
             method: 'POST', body: { journeyId: journey.id, note: name },
           });
           await localRepository.appendMedia(memory.id, [new Blob([name])], journey.id);
@@ -181,11 +181,11 @@ test('本地行程与回忆（真实 IndexedDB）', {
         Date.now = now;
         Math.random = random;
       }
-      const { journeys } = await api('/api/journeys');
-      const rows = await storeAll('memories');
+      const { journeys } = await localRepository.localDataApi('/api/journeys');
+      const rows = await localRepository.storeAll('memories');
       return [journeys.length, rows.length, new Set(rows.map(row => String(row.id))).size,
         await Promise.all(rows.map(async row => [
-          (await api('/api/journeys/' + row.journeyId)).journey.name,
+          (await localRepository.localDataApi('/api/journeys/' + row.journeyId)).journey.name,
           row.note, row.media.length ? await row.media[0].blob.text() : '',
         ]))];
     });
@@ -208,7 +208,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
       let replaced = false;
       window.RedPandaMedia.compressImageBlob = async file => {
         if (!replaced && file.name === 'second.jpg') {
-          const [row] = await storeAll('memories');
+          const [row] = await localRepository.storeAll('memories');
           await putRecord('memories', { ...row, journeyId: 'b', note: '其他内容', media: [] });
           replaced = true;
         }
@@ -218,7 +218,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
       const failed = toastEl.dataset.type;
       document.getElementById('memory-note').value = '不能跨行程覆盖';
       await saveMemory();
-      const rows = await storeAll('memories');
+      const rows = await localRepository.storeAll('memories');
       return [replaced, failed, toastEl.dataset.type, rows.map(row => [row.journeyId, row.note, row.media.length])];
     });
     assert.deepEqual(result, [true, 'error', 'error', [['b', '其他内容', 0]]]);
@@ -235,14 +235,14 @@ test('本地行程与回忆（真实 IndexedDB）', {
       document.querySelector('[data-action="inline-confirm-yes"]').click();
       await waitFor(() => toastEl.classList.contains('show'));
       const failed = toastEl.dataset.type;
-      await transaction('journeys', 'readwrite', tx => {
+      await localRepository.transaction('journeys', 'readwrite', tx => {
         const store = tx.objectStore('journeys');
         store.delete(7);
         store.add({ id: '7', name: '新行程' });
       });
       document.getElementById('memory-note').value = '不能写入新行程';
       await saveMemory();
-      const rows = await storeAll('memories');
+      const rows = await localRepository.storeAll('memories');
       return [failed, toastEl.dataset.type, rows.map(row => [row.journeyId, row.note])];
     });
     assert.deepEqual(result, ['error', 'error', [['b', '其他内容']]]);
@@ -250,7 +250,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
 
   await t.test('千条回忆每条三图，列表仅创建六个链接，详情仅三个，追加按主键读写', async () => {
     const actual = await run(async () => {
-      await transaction(['journeys', 'memories'], 'readwrite', tx => {
+      await localRepository.transaction(['journeys', 'memories'], 'readwrite', tx => {
         tx.objectStore('journeys').add({ id: 'trip_a', name: '目标' });
         tx.objectStore('journeys').add({ id: 'rest', name: '其他' });
         for (let i = 0; i < 1000; i++) {
@@ -279,7 +279,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
         await fn();
         return { ...calls };
       };
-      const normal = await measure(() => api('/api/journeys'));
+      const normal = await measure(() => localRepository.localDataApi('/api/journeys'));
       const detail = await measure(() => renderMemoryDetail('trip_a'));
       const visible = await Promise.all([...document.querySelectorAll('.memory-grid img')].map(img => readBlobUrl(img.src)));
       const list = await measure(async () => {
@@ -289,7 +289,7 @@ test('本地行程与回忆（真实 IndexedDB）', {
       const thumbs = [...document.querySelectorAll('.memory-card')].map(card => card.querySelectorAll('img').length);
       const append = await measure(async () => {
         for (let i = 0; i < 10; i++) {
-          await api('/api/memories/m0/media', { method: 'POST', body: new Blob(['data' + i]) });
+          await localRepository.localDataApi('/api/memories/m0/media', { method: 'POST', body: new Blob(['data' + i]) });
         }
       });
       await renderMemoryDetail('trip_a');
@@ -332,12 +332,12 @@ test('本地行程与回忆（真实 IndexedDB）', {
       };
       select();
       await saveMemory();
-      const [partial] = await storeAll('memories');
+      const [partial] = await localRepository.storeAll('memories');
       IDBObjectStore.prototype.put = put;
       note.value = '新备注';
       select();
       await saveMemory();
-      const rows = await storeAll('memories');
+      const rows = await localRepository.storeAll('memories');
       return [partial.media.length, rows.length, rows[0].id === partial.id, rows[0].note,
         await Promise.all(rows[0].media.map(item => item.blob.text()))];
     });

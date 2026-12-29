@@ -17,6 +17,13 @@
   --plan-fade-bottom: 96px;
 }
 
+/* 旧 WebView 在展开 var() 后才发现 dvh 无效，此时前面的 vh 声明已被覆盖。 */
+@supports not (height: 100dvh) {
+  [data-android-webview] .plan-screen {
+    height: calc(100vh - var(--offline-h, 0px) - var(--safe-bottom-native, 0px));
+  }
+}
+
 /* 随机提示对应的那一幅油画固定铺满视口；离线条改变页面高度时不要跟着缩放 */
 .plan-screen.has-bg::before {
   content: "";

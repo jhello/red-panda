@@ -77,20 +77,8 @@ export function createApp(config, options = {}) {
     const match = /^Bearer\s+(.+)$/i.exec(header);
     if (!match) return null;
     const tokenHash = hashToken(match[1].trim());
-    const row = db.findSession(tokenHash);
+    const row = db.authenticateSession(tokenHash, config.sessionDays * 24 * 60 * 60 * 1000);
     if (!row) return null;
-    if (Date.parse(row.expires_at) <= Date.now()) {
-      db.deleteSession(tokenHash);
-      return null;
-    }
-    const now = new Date().toISOString();
-    // Sliding session: an active device stays signed in until it has been
-    // unused for the whole session window, or the user logs out manually.
-    const renewedUntil = new Date(
-      Date.now() + config.sessionDays * 24 * 60 * 60 * 1000,
-    ).toISOString();
-    db.touchSeen(row.user_id, now);
-    db.touchSession(tokenHash, now, renewedUntil);
     return {
       tokenHash,
       user: {

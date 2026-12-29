@@ -89,8 +89,8 @@ export async function openBrowser(t, sourceDir = web) {
   cpSync(sourceDir, www, { recursive: true, mode: constants.COPYFILE_FICLONE });
   const fixture = join(www, 'index.html');
   const html = readFileSync(fixture, 'utf8');
-  const entry = '<script src="app.js"></script>';
-  if (!html.includes(entry)) throw new Error('Cannot locate frontend script');
+  const entry = /<script src="app\.js(?:\?[^"]*)?"><\/script>/;
+  if (!entry.test(html)) throw new Error('Cannot locate frontend script');
   writeFileSync(fixture, html.replace(entry, ''));
   const source = readFileSync(join(www, 'app.js'), 'utf8');
   const boot = /  init\(\);\s*\}\)\(\);\s*$/;
@@ -113,7 +113,8 @@ export async function openBrowser(t, sourceDir = web) {
       state.online = true;
       state.user = { id: ${sequence} };
       state.token = 'fixture';
-      const putRecord = (name, value) => transaction(name, 'readwrite', tx => tx.objectStore(name).put(value));
+      const write = typeof localRepository === 'undefined' ? transaction : localRepository.transaction;
+      const putRecord = (name, value) => write(name, 'readwrite', tx => tx.objectStore(name).put(value));
       const readBlobUrl = url => new Promise(resolve => {
         if (!url.startsWith('blob:')) throw new Error('Expected a local object URL');
         const xhr = new XMLHttpRequest();

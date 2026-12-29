@@ -85,6 +85,15 @@ export function serveFile(req, res, filePath) {
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
   };
+  // A v90 document still requests the old, unversioned entry. Its worker
+  // overwrites that Cache API key on every successful network response.
+  // Prevent the replacement until v91 has installed all its split scripts.
+  // The worker forwards a classic script as a no-cors fetch. The original
+  // installation's cache.addAll() uses CORS, as do normal API requests.
+  if (req.url === '/app/app.js' && req.headers['sec-fetch-mode'] === 'no-cors' &&
+      req.headers['sec-fetch-dest'] === 'empty') {
+    headers.Vary = '*';
+  }
   if (isServiceWorker) {
     headers['Service-Worker-Allowed'] = '/app/';
   } else {

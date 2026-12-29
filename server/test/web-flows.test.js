@@ -10,17 +10,17 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
 
   await t.test('并发空库初始化只写一组，数字主键、字符串主键和歧义键分开处理', async () => {
     const actual = await run(async () => {
-      const lists = await Promise.all([api('/api/journeys'), api('/api/journeys')]);
-      const seeded = await storeAll('journeys');
+      const lists = await Promise.all([localRepository.localDataApi('/api/journeys'), localRepository.localDataApi('/api/journeys')]);
+      const seeded = await localRepository.storeAll('journeys');
       const sample = seeded[0];
-      const { journey } = await api('/api/journeys/' + sample.id);
+      const { journey } = await localRepository.localDataApi('/api/journeys/' + sample.id);
       await putRecord('journeys', { id: '007', name: '文本' });
       await putRecord('journeys', { id: 7, name: '数字' });
-      const text = await api('/api/journeys/007');
+      const text = await localRepository.localDataApi('/api/journeys/007');
       await putRecord('journeys', { id: '7', name: '冲突' });
-      const conflict = await api('/api/journeys/7', { method: 'DELETE' }).catch((e) => e.code);
+      const conflict = await localRepository.localDataApi('/api/journeys/7', { method: 'DELETE' }).catch((e) => e.code);
       return [lists[0].journeys.length, lists[1].journeys.length, seeded.length,
-        journey.id === sample.id, text.journey.id, conflict, (await storeAll('journeys')).some(j => j.deleted_at)];
+        journey.id === sample.id, text.journey.id, conflict, (await localRepository.storeAll('journeys')).some(j => j.deleted_at)];
     });
     assert.deepEqual(actual, [5, 5, 5, true, '007', 'id_conflict', false]);
   });
@@ -29,19 +29,19 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     const actual = await run(async () => {
       await putRecord('journeys', { id: 'trip_a', name: '杭州' });
       const path = '/api/journeys/trip_a';
-      const remove = () => api(path, { method: 'DELETE' });
-      const purge = () => api(path + '?force=1', { method: 'DELETE' });
-      await api('/api/memories', { method: 'POST', body: { journeyId: 'trip_a', note: '原记录', blob: new Blob(['original']) } });
+      const remove = () => localRepository.localDataApi(path, { method: 'DELETE' });
+      const purge = () => localRepository.localDataApi(path + '?force=1', { method: 'DELETE' });
+      await localRepository.localDataApi('/api/memories', { method: 'POST', body: { journeyId: 'trip_a', note: '原记录', blob: new Blob(['original']) } });
       const first = await remove();
       const again = await remove();
-      const statuses = await Promise.all([api(path), api(path, { method: 'PUT', body: { name: '改名' } }),
-        api('/api/memories?journeyId=trip_a')].map(p => p.catch(e => e.status)));
-      const hidden = await api('/api/journeys?deletedOnly=1');
-      await api(path, { method: 'PUT', body: { __restore: true } });
+      const statuses = await Promise.all([localRepository.localDataApi(path), localRepository.localDataApi(path, { method: 'PUT', body: { name: '改名' } }),
+        localRepository.localDataApi('/api/memories?journeyId=trip_a')].map(p => p.catch(e => e.status)));
+      const hidden = await localRepository.localDataApi('/api/journeys?deletedOnly=1');
+      await localRepository.localDataApi(path, { method: 'PUT', body: { __restore: true } });
       const rejected = await purge().catch(e => e.status);
-      const { memories } = await api('/api/memories?journeyId=trip_a');
+      const { memories } = await localRepository.localDataApi('/api/memories?journeyId=trip_a');
       return [first.journey.deleted_at === again.journey.deleted_at, statuses, hidden.journeys.length, rejected,
-        (await api(path)).journey.name, memories[0].note, await memories[0].media[0].blob.text()];
+        (await localRepository.localDataApi(path)).journey.name, memories[0].note, await memories[0].media[0].blob.text()];
     });
     assert.deepEqual(actual, [true, [404, 404, 404], 1, 404, '杭州', '原记录', 'original']);
   });
@@ -49,29 +49,29 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
   await t.test('级联删除中途失败整笔回滚，仅在提交成功后释放媒体链接', async () => {
     const actual = await run(async () => {
       await putRecord('journeys', { id: 'trip_a', name: '杭州' });
-      await api('/api/memories', { method: 'POST', body: { journeyId: 'trip_a', blob: new Blob(['original']) } });
+      await localRepository.localDataApi('/api/memories', { method: 'POST', body: { journeyId: 'trip_a', blob: new Blob(['original']) } });
       const path = '/api/journeys/trip_a';
-      const purge = () => api(path + '?force=1', { method: 'DELETE' });
-      const { memories } = await api('/api/memories?journeyId=trip_a');
+      const purge = () => localRepository.localDataApi(path + '?force=1', { method: 'DELETE' });
+      const { memories } = await localRepository.localDataApi('/api/memories?journeyId=trip_a');
       const url = memories[0].media[0].url;
       const revoked = [];
       const revoke = URL.revokeObjectURL;
       const remove = IDBObjectStore.prototype.delete;
       try {
         URL.revokeObjectURL = (value) => { revoked.push(value); revoke(value); };
-        await api(path, { method: 'DELETE' });
+        await localRepository.localDataApi(path, { method: 'DELETE' });
         IDBObjectStore.prototype.delete = function (id) {
           if (this.name === 'journeys') throw new Error('Injected failure');
           return remove.call(this, id);
         };
         const error = await purge().catch(e => e.message);
-        const kept = (await storeAll('journeys')).some(j => j.id === 'trip_a' && j.deleted_at);
-        const count = (await storeAll('memories')).length;
+        const kept = (await localRepository.storeAll('journeys')).some(j => j.id === 'trip_a' && j.deleted_at);
+        const count = (await localRepository.storeAll('memories')).length;
         const released = revoked.length;
         IDBObjectStore.prototype.delete = remove;
         await purge();
-        return [error, kept, count, released, revoked.includes(url), (await storeAll('memories')).length,
-          (await storeAll('journeys')).some(j => j.id === 'trip_a')];
+        return [error, kept, count, released, revoked.includes(url), (await localRepository.storeAll('memories')).length,
+          (await localRepository.storeAll('journeys')).some(j => j.id === 'trip_a')];
       } finally {
         IDBObjectStore.prototype.delete = remove;
         URL.revokeObjectURL = revoke;
@@ -84,11 +84,11 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     const actual = await run(async () => {
       const denied = code => new Response(JSON.stringify({ code }), { status: 401 });
       window.fetch = async () => denied('invalid_password');
-      const code = await api('/api/me/password', { method: 'PUT' }).catch(e => e.code);
+      const code = await remoteApi('/api/me/password', { method: 'PUT' }).catch(e => e.code);
       const kept = !!state.user;
       let release;
       window.fetch = () => new Promise(resolve => { release = resolve; });
-      const old = api('/api/me').catch(e => e.code);
+      const old = remoteApi('/api/me').catch(e => e.code);
       clearToken();
       state.user = { id: 54 };
       state.token = 'new-session';
@@ -96,7 +96,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       const stale = await old;
       const current = state.user?.id;
       window.fetch = async () => denied('unauthorized');
-      await api('/api/me').catch(() => {});
+      await remoteApi('/api/me').catch(() => {});
       return [code, kept, stale, current, !!state.user, !!state.token];
     });
     assert.deepEqual(actual, ['invalid_password', true, 'session_changed', 54, false, false]);
@@ -143,14 +143,14 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     const actual = await run(async () => {
       let calls = 0;
       window.fetch = async () => { calls++; return new Response('{}'); };
-      await api('/api/me/usual-origin', { method: 'PUT', body: { origins: [] } });
-      const invalid = await api('/api/journeys/42', { method: 'PATCH' }).catch(e => e.status);
+      await localRepository.localDataApi('/api/me/usual-origin', { method: 'PUT', body: { origins: [] } });
+      const invalid = await localRepository.localDataApi('/api/journeys/42', { method: 'PATCH' }).catch(e => e.status);
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = () => { throw new DOMException('full', 'QuotaExceededError'); };
-      const failed = await api('/api/journeys', { method: 'POST', body: { name: '失败' } }).catch(e => e.name);
+      const failed = await localRepository.localDataApi('/api/journeys', { method: 'POST', body: { name: '失败' } }).catch(e => e.name);
       IDBObjectStore.prototype.add = add;
       const local = calls;
-      await api('/api/me/usual-origin/nearby', { method: 'POST', body: {} });
+      await remoteApi('/api/me/usual-origin/nearby', { method: 'POST', body: {} });
       return [invalid, failed, local, calls];
     });
     assert.deepEqual(actual, [405, 'QuotaExceededError', 0, 1]);
@@ -161,30 +161,30 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       const file = new File([JSON.stringify({
         format: 'red-panda-backup', version: 1, journeys: [{ id: 7, name: '来自 A' }], memories: [],
       })], 'demo.json');
-      const plan = await prepareImport(file);
-      await renderDatabase();
-      renderImportReview(plan);
+      const plan = await database.prepareImport(file);
+      await database.renderDatabase();
+      database.renderImportReview(plan);
       const id = state.user.id;
       let release;
-      const read = prepareImport({ name: file.name, arrayBuffer: () => new Promise(resolve => { release = resolve; }) })
+      const read = database.prepareImport({ name: file.name, arrayBuffer: () => new Promise(resolve => { release = resolve; }) })
         .catch(e => e.code);
-      const previous = storeAll('journeys').catch(e => e.code);
+      const previous = localRepository.storeAll('journeys').catch(e => e.code);
       clearToken();
       state.user = { id: 51 };
       state.token = 'next-login';
       await putRecord('journeys', { id: 7, name: '属于 B' });
       release(await file.arrayBuffer());
       const expired = await read;
-      const blocked = await commitImport(plan).catch(e => e.code);
-      await renderDatabase();
-      renderImportReview(plan);
+      const blocked = await database.commitImport(plan).catch(e => e.code);
+      await database.renderDatabase();
+      database.renderImportReview(plan);
       const hidden = document.getElementById('import-review').hidden;
-      const name = (await api('/api/journeys/7')).journey.name;
+      const name = (await localRepository.localDataApi('/api/journeys/7')).journey.name;
       clearToken();
       state.user = { id };
       state.token = 're-login';
-      const same = await commitImport(plan).catch(e => e.code);
-      return [expired, await previous, blocked, hidden, name, same, pendingImport, (await storeAll('journeys')).length];
+      const same = await database.commitImport(plan).catch(e => e.code);
+      return [expired, await previous, blocked, hidden, name, same, database.pendingImport, (await localRepository.storeAll('journeys')).length];
     });
     assert.deepEqual(actual, ['session_changed', 'session_changed', 'session_changed', true, '属于 B', 'session_changed', null, 0]);
   });
@@ -196,12 +196,12 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       localStorage.setItem('trip-notes:7', '无归属');
       await putRecord('journeys', { id: 7, name: 'A', description: 'A 的笔记' });
       planState.text = 'A 的草稿';
-      await storeDraft();
+      await planner.storeDraft();
       const oldTurn = planState.turn;
-      planStateSnapshot = { text: '旧快照' };
-      planAddressRequest = { source: 'frequent' };
+      history.replaceState(null, '', '#/settings/origin');
+      planner.requestPlanAddress('depart', 'frequent');
       state.recycleJourneys = [{ id: 8 }];
-      pendingImport = { owner: localDbName(), session: state.session };
+      database.renderImportReview({ owner: localRepository.localDbName(), session: state.session });
       await renderMemoryDetail('7');
       let reply;
       window.fetch = () => new Promise(resolve => { reply = resolve; });
@@ -221,15 +221,15 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       reply(new Response('{"recap":"A"}'));
       await recap;
       const message = toastEl.textContent;
-      finishChatTurn({ reply: '来自 A 的迟到回复' }, oldTurn);
+      planner.finishChatTurn({ reply: '来自 A 的迟到回复' }, oldTurn);
       await putRecord('journeys', { id: 7, name: 'B', description: 'B 的笔记' });
       await renderTripNotes('7');
       const shown = document.querySelector('#trip-notes-text').value;
       document.querySelector('#trip-notes-text').value = '只保存给 B';
       document.querySelector('#trip-notes-save').click();
-      await waitFor(async () => (await api('/api/journeys/7')).journey.description === '只保存给 B');
-      const b = [loadDrafts().length, (await readDrafts()).length, planState.messages.length, planStateSnapshot,
-        planAddressRequest, pendingImport, state.recycleJourneys.length, shown, message];
+      await waitFor(async () => (await localRepository.localDataApi('/api/journeys/7')).journey.description === '只保存给 B');
+      const b = [drafts.loadDrafts().length, (await localRepository.readDrafts()).length, planState.messages.length, planner.snapshot,
+        planner.addressRequest, database.pendingImport, state.recycleJourneys.length, shown, message];
       // A failed profile write must not leave B signed in on disk or hide A's drafts.
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (row) {
@@ -239,7 +239,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       await login(owner);
       IDBObjectStore.prototype.put = put;
       const restored = readCachedUser()?.id === owner && localStorage.getItem(STORAGE.token) === 'fixture-' + owner;
-      const a = [restored, loadDrafts()[0].text, (await api('/api/journeys/7')).journey.description];
+      const a = [restored, drafts.loadDrafts()[0].text, (await localRepository.localDataApi('/api/journeys/7')).journey.description];
       history.replaceState(null, '', '#/notes/7');
       await renderTripNotes('7');
       const oldEditor = document.getElementById('trip-notes-text');
@@ -260,7 +260,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       const visible = () => document.querySelectorAll('#delete-confirm').length === 1 &&
         !!document.querySelector('#delete-confirm:not([hidden]) [data-action="inline-confirm-yes"]');
       await putRecord('journeys', { id: 31, name: '一段旅程' });
-      await api('/api/memories', { method: 'POST', body: { journeyId: 31, note: '回忆' } });
+      await localRepository.localDataApi('/api/memories', { method: 'POST', body: { journeyId: 31, note: '回忆' } });
       await renderMemoryDetail('31');
       click('memory-delete');
       const memoryConfirm = visible();
@@ -278,7 +278,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       click('recycle-delete-forever');
       const recycleConfirm = visible();
       click('inline-confirm-no');
-      const retained = (await storeAll('memories')).length;
+      const retained = (await localRepository.storeAll('memories')).length;
       click('recycle-delete-forever');
       navigate('#/journeys');
       await waitFor(() => document.querySelector('#journey-list'));
@@ -296,7 +296,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       confirmButton.click();
       await waitFor(() => document.querySelector('#recycle-list .empty'));
       return [memoryConfirm, detailConfirm, blocked, recycleConfirm, retained, closed, deletes,
-        (await storeAll('memories')).length, (await storeAll('journeys')).length];
+        (await localRepository.storeAll('memories')).length, (await localRepository.storeAll('journeys')).length];
     });
     assert.deepEqual(actual, [true, true, true, true, 1, true, 1, 0, 0]);
   });
@@ -310,7 +310,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       planState.addressPrompt = 'return-confirm';
       planState.addressChoice = { type: 'modify-no' };
       window.fetch = async () => { throw new DOMException('timeout', 'TimeoutError'); };
-      await submitPlanAddressChoice();
+      await planner.submitPlanAddressChoice();
       const kinds = [];
       function answer(start, end, mode) {
         const kind = document.querySelector('[data-time-kind]').dataset.timeKind;
@@ -328,14 +328,14 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       answer('2026-12-07', '2026-12-07');
       answer(null, null, 'all-day');
       await waitFor(() => !planState.busy);
-      await savePlanAsJourney();
+      await planner.savePlanAsJourney();
       await waitFor(() => document.querySelector('.detail-title'));
-      const [row] = await storeAll('journeys');
+      const [row] = await localRepository.storeAll('journeys');
       await renderJourneyDetail(String(row.id));
       const times = document.querySelector('.plan-table tbody').textContent;
       return [kinds, row.plan.items.length, row.depart_time, row.return_time, row.plan.departTimeRange.end,
         row.plan.returnTimeRange.allDay, times.includes('22:00'), times.includes(t('plan.timeOptAllDay')),
-        (await readDrafts()).length, isJourneyOngoing(row, new Date(2026, 11, 7, 23, 59, 59).getTime())];
+        (await localRepository.readDrafts()).length, isJourneyOngoing(row, new Date(2026, 11, 7, 23, 59, 59).getTime())];
     });
     assert.deepEqual(actual, [
       ['depart-date', 'depart-time', 'return-date', 'return-time'], 0,
@@ -352,9 +352,9 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
         returnDateRange: { start: '2027-01-08', end: '2027-01-08' },
         returnTimeRange: { allDay: true },
       };
-      const { journey } = await api('/api/journeys', { method: 'POST', body: { name: '京都', plan } });
+      const { journey } = await localRepository.localDataApi('/api/journeys', { method: 'POST', body: { name: '京都', plan } });
       const path = '/api/journeys/' + journey.id;
-      await api(path, { method: 'PUT', body: { description: '编辑后的笔记' } });
+      await localRepository.localDataApi(path, { method: 'PUT', body: { description: '编辑后的笔记' } });
       await updateDraft('local', { id: 'local', text: '仅属于原账号' });
       // Capture only the save destination. Use the application's own
       // serialization, gzip stream, preview, transaction and detail view.
@@ -366,23 +366,23 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
           async close() {},
         }),
       });
-      await exportBackup();
+      await database.exportBackup();
       const bytes = [...new Uint8Array(await file.slice(0, 2).arrayBuffer())];
       const data = await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).json();
       clearToken();
       state.user = { id: 97 };
       state.token = 'fresh';
       await updateDraft('other', { id: 'other', text: '当前账号' });
-      await commitImport(await prepareImport(file));
-      const { journey: loaded } = await api(path);
+      await database.commitImport(await database.prepareImport(file));
+      const { journey: loaded } = await localRepository.localDataApi(path);
       const earlier = { name: '更早', depart_time: '2027-01-04T21:59' };
       await renderJourneyDetail(String(loaded.id));
       const text = document.querySelector('.plan-table tbody').textContent;
-      return [bytes, data.settings.some(s => s.id === 'drafts'), (await readDrafts()).map(d => d.text),
+      return [bytes, data.settings.some(s => s.id === 'drafts'), (await localRepository.readDrafts()).map(d => d.text),
         loaded.description, loaded.depart_time, loaded.return_time, JSON.stringify(loaded.plan) === JSON.stringify(journey.plan),
-        sortJourneysByStart([loaded, earlier]).map(row => row.name),
+        journeys.sortJourneysByStart([loaded, earlier]).map(row => row.name),
         isJourneyFuture(loaded, new Date(2027, 0, 4, 21, 59).getTime()),
-        isJourneyPast(loaded, new Date(2027, 0, 9).getTime()), text.includes(t('plan.timeOptAllDay')), text.includes('2026')];
+        journeys.isJourneyPast(loaded, new Date(2027, 0, 9).getTime()), text.includes(t('plan.timeOptAllDay')), text.includes('2026')];
     });
     assert.deepEqual(actual, [[31, 139], false, ['当前账号'], '编辑后的笔记', '2027-01-04T22:00',
       '2027-01-08T23:59', true, ['更早', '京都'], true, true, true, false]);
@@ -392,16 +392,16 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
     const actual = await run(async () => {
       history.replaceState(null, '', '#/new');
       render();
-      startTimeFlow();
+      planner.startTimeFlow();
       const [start, end] = document.querySelectorAll('[data-time-field]');
       start.value = '2026-12-14';
       end.value = '2026-12-10';
-      submitPlanTimeChoice();
+      planner.submitPlanTimeChoice();
       const invalid = planState.timePrompt;
       document.querySelector('[data-option="uncertain"]').click();
-      submitPlanTimeChoice();
+      planner.submitPlanTimeChoice();
       const skipped = planState.timePrompt;
-      askTime('depart-date');
+      planner.askTime('depart-date');
       const preset = document.querySelector('.chat-addr-option.active').dataset.option;
       document.querySelector('[data-option="range"]').click();
       return [invalid, skipped, preset, document.querySelector('.chat-addr-option.active').dataset.option];
@@ -415,23 +415,23 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       render();
       planState.text = '草稿原文';
       planState.messages.push({ role: 'user', content: planState.text });
-      await savePlanAsDraft();
+      await planner.savePlanAsDraft();
       const stored = toastEl.textContent === t('plan.draftSavedToast');
       const put = IDBObjectStore.prototype.put;
       const add = IDBObjectStore.prototype.add;
       const full = () => { throw new DOMException('fixture quota', 'QuotaExceededError'); };
       IDBObjectStore.prototype.put = full;
       planState.text = '未能保存';
-      await savePlanAsDraft();
+      await planner.savePlanAsDraft();
       const notified = toastEl.dataset.type === 'error' && toastEl.textContent === t('plan.draftSaveFailed');
       IDBObjectStore.prototype.put = put;
       IDBObjectStore.prototype.add = full;
-      await savePlanAsJourney();
-      const before = (await readDrafts())[0].text;
-      const failed = (await storeAll('journeys')).length;
+      await planner.savePlanAsJourney();
+      const before = (await localRepository.readDrafts())[0].text;
+      const failed = (await localRepository.storeAll('journeys')).length;
       IDBObjectStore.prototype.add = add;
-      await savePlanAsJourney();
-      return [stored, notified, before, failed, (await readDrafts()).length, (await storeAll('journeys')).length];
+      await planner.savePlanAsJourney();
+      return [stored, notified, before, failed, (await localRepository.readDrafts()).length, (await localRepository.storeAll('journeys')).length];
     });
     assert.deepEqual(actual, [true, true, '草稿原文', 0, 0, 1]);
   });
@@ -443,22 +443,22 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       const start = async () => {
         planState.text = '杭州';
         planState.messages.push({ role: 'user', content: planState.text });
-        await storeDraft();
+        await planner.storeDraft();
         renderNewJourney();
         planState.busy = true;
         return planState.turn;
       };
       const deleting = await start();
       document.querySelector('[data-action="plan-delete-draft"]').click();
-      finishChatTurn({ reply: '删除后迟到' }, deleting);
+      planner.finishChatTurn({ reply: '删除后迟到' }, deleting);
       await waitFor(() => !planState.draftId);
-      const deleted = [loadDrafts().length, (await readDrafts()).length];
+      const deleted = [drafts.loadDrafts().length, (await localRepository.readDrafts()).length];
       const saving = await start();
-      const pending = savePlanAsJourney();
-      finishChatTurn({ reply: '保存中迟到' }, saving);
-      await Promise.all([pending, savePlanAsJourney()]);
-      const rows = await storeAll('journeys');
-      return [deleted, rows.length, (await readDrafts()).length, location.hash === '#/journey/' + rows[0].id];
+      const pending = planner.savePlanAsJourney();
+      planner.finishChatTurn({ reply: '保存中迟到' }, saving);
+      await Promise.all([pending, planner.savePlanAsJourney()]);
+      const rows = await localRepository.storeAll('journeys');
+      return [deleted, rows.length, (await localRepository.readDrafts()).length, location.hash === '#/journey/' + rows[0].id];
     });
     assert.deepEqual(actual, [[0, 0], 1, 0, true]);
   });
@@ -482,30 +482,30 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       };
       select('');
       await saveMemory();
-      const empty = (await storeAll('memories')).length;
+      const empty = (await localRepository.storeAll('memories')).length;
       select('first', 'second');
       IDBObjectStore.prototype.put = failSecond;
       await saveMemory();
-      const partial = (await storeAll('memories'))[0];
+      const partial = (await localRepository.storeAll('memories'))[0];
       const canRetry = !document.querySelector('[data-action="memory-save"]').disabled;
       IDBObjectStore.prototype.put = put;
       select('first', 'second'); // The picker returns new File objects for the same files.
       await saveMemory();
-      const saved = await storeAll('memories');
+      const saved = await localRepository.storeAll('memories');
       const note = document.getElementById('memory-note');
       note.value = '旧备注';
       select('orig', 'next');
       IDBObjectStore.prototype.put = failSecond;
       await saveMemory();
       IDBObjectStore.prototype.put = put;
-      const original = (await storeAll('memories')).find(m => m.note === '旧备注');
+      const original = (await localRepository.storeAll('memories')).find(m => m.note === '旧备注');
       note.value = '西湖';
       select('next', 'orig'); // Same metadata, different bytes, different order.
       await saveMemory();
-      const rows = await storeAll('memories');
+      const rows = await localRepository.storeAll('memories');
       const edited = rows.find(m => m.id === original.id);
       const contents = row => Promise.all(row.media.map(m => m.blob.text()));
-      await api('/api/memories', { method: 'POST', body: { journeyId: '2', note: '不要带入' } });
+      await localRepository.localDataApi('/api/memories', { method: 'POST', body: { journeyId: '2', note: '不要带入' } });
       const calls = [];
       window.fetch = async (_, options) => {
         calls.push(JSON.parse(options.body));
@@ -535,12 +535,12 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
       await waitFor(() => document.querySelector('[data-memory-journey="0"]'));
       const urls = [...document.querySelectorAll('[data-memory-journey="0"] img')].map(img => img.src);
       const before = await Promise.all(urls.map(readBlobUrl));
-      await api('/api/memories/0', { method: 'DELETE' });
+      await localRepository.localDataApi('/api/memories/0', { method: 'DELETE' });
       const after = await Promise.all(urls.map(readBlobUrl));
-      const { counts, memories } = await api('/api/memories?journeyId=null');
-      await api('/api/journeys/null', { method: 'DELETE' });
-      await api('/api/journeys/null?force=1', { method: 'DELETE' });
-      return [before, after, counts.null, memories.map(m => m.note), (await storeAll('memories')).map(m => m.id)];
+      const { counts, memories } = await localRepository.localDataApi('/api/memories?journeyId=null');
+      await localRepository.localDataApi('/api/journeys/null', { method: 'DELETE' });
+      await localRepository.localDataApi('/api/journeys/null?force=1', { method: 'DELETE' });
+      return [before, after, counts.null, memories.map(m => m.note), (await localRepository.storeAll('memories')).map(m => m.id)];
     });
     assert.deepEqual(actual, [['A', 'B', 'C'], ['revoked', 'revoked', 'C'], 1, ['文本'], [1, 3]]);
   });
@@ -548,7 +548,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
   await t.test('导入事务中止时保留原行程和媒体，提交或换号才释放旧链接', async () => {
     const actual = await run(async () => {
       const owner = state.user.id;
-      const read = () => api('/api/memories?journeyId=7').then(x => x.memories[0].media[0].url);
+      const read = () => localRepository.localDataApi('/api/memories?journeyId=7').then(x => x.memories[0].media[0].url);
       const putMedia = async (text) => {
         await putRecord('journeys', { id: 7, name: '测试' });
         await putRecord('memories', { id: 11, journeyId: 7, media: [{ id: 12, blob: new Blob([text]) }] });
@@ -559,7 +559,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
         format: 'red-panda-backup', version: 1, journeys: [{ id: 7, name: '合并' }],
         memories: [{ id: 11, journeyId: 7, media: [{ id: 12, data: btoa('B') }] }],
       })], 'photo.json');
-      const plan = await prepareImport(file);
+      const plan = await database.prepareImport(file);
       const preview = await read();
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (row) {
@@ -567,13 +567,13 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
         if (this.name === 'memories') request.addEventListener('success', () => this.transaction.abort());
         return request;
       };
-      const aborted = await commitImport(plan).then(() => false, () => true);
+      const aborted = await database.commitImport(plan).then(() => false, () => true);
       IDBObjectStore.prototype.put = put;
-      const retained = [(await api('/api/journeys/7')).journey.name, await readBlobUrl(before), await read() === before,
-        await (await storeAll('memories'))[0].media[0].blob.text()];
-      await commitImport(plan);
+      const retained = [(await localRepository.localDataApi('/api/journeys/7')).journey.name, await readBlobUrl(before), await read() === before,
+        await (await localRepository.storeAll('memories'))[0].media[0].blob.text()];
+      await database.commitImport(plan);
       const after = await read();
-      const imported = [(await api('/api/journeys/7')).journey.name, await readBlobUrl(before), await readBlobUrl(after)];
+      const imported = [(await localRepository.localDataApi('/api/journeys/7')).journey.name, await readBlobUrl(before), await readBlobUrl(after)];
       clearToken();
       state.user = { id: 82 };
       state.token = 'next';
@@ -589,11 +589,11 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
   await t.test('旧详情读取晚于新请求返回，成功或失败均不覆盖新页面', async () => {
     const actual = await run(async () => {
       await putRecord('journeys', { id: 'B', name: '最新详情' });
-      const original = api;
+      const original = localRepository.getJourney;
       let settle;
-      api = (path, options) => path.endsWith('/A')
+      localRepository.getJourney = id => id === 'A'
         ? new Promise((resolve, reject) => { settle = { resolve, reject }; })
-        : original(path, options);
+        : original(id);
       const result = [];
       for (const fail of [false, true]) {
         const old = renderJourneyDetail('A');

@@ -35,6 +35,7 @@
           }
           try {
             if (window.AndroidBars) {
+              root.setAttribute('data-android-webview', '');
               if (typeof window.AndroidBars.getLeftInsetDp === 'function') {
                 var l = window.AndroidBars.getLeftInsetDp();
                 if (l > 0) root.style.setProperty('--safe-left', l + 'px');
@@ -72,6 +73,57 @@
     <div id="app-overlay" class="app-overlay"></div>
     <div id="app-nav" class="app-nav" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script>
+      if (navigator.serviceWorker?.controller) {
+        // v90 used network-first writes for each script, even when installing the
+        // next worker failed. The split entry has its own URL so the last working
+        // single-file entry remains available during that one upgrade.
+        const modules = window.RedPanda ||= {};
+        const missing = [];
+        function scriptFailed(event) {
+          if (!(event.target instanceof HTMLScriptElement)) return;
+          modules.loadFailed = true;
+          missing.push(event.target.src);
+        }
+        window.addEventListener('error', scriptFailed, true);
+
+        async function loadCachedScript(path) {
+          const previous = await caches.match(path, { cacheName: 'red-panda-shell-v90' });
+          if (!previous?.ok) return;
+          const url = URL.createObjectURL(await previous.blob());
+          try {
+            await new Promise((resolve, reject) => {
+              const script = document.createElement('script');
+              script.onload = resolve;
+              script.onerror = reject;
+              script.src = url;
+              document.body.appendChild(script);
+            });
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+
+        async function startPreviousEntry() {
+          for (const src of missing) {
+            const url = new URL(src);
+            if (url.origin === location.origin && !url.pathname.endsWith('/app.js')) {
+              await loadCachedScript(src);
+            }
+          }
+          await loadCachedScript('./app.js');
+        }
+
+        window.addEventListener('load', () => {
+          window.removeEventListener('error', scriptFailed, true);
+          // With the network fully down v90 can also serve app.js for the versioned
+          // request itself. The entry installs the native back callback synchronously.
+          if (modules.loadFailed && typeof window.__redPandaSystemBack !== 'function') {
+            startPreviousEntry().catch(() => {});
+          }
+        }, { once: true });
+      }
+    </script>
     <script src="config.js"></script>
     <script src="connection.js"></script>
     <script src="js/i18n.js"></script>
@@ -81,6 +133,19 @@
     <script src="js/media.js"></script>
     <script src="js/backup.js"></script>
     <script src="js/sw-register.js"></script>
-    <script src="app.js"></script>
+    <script src="js/api.js"></script>
+    <script src="js/maps.js"></script>
+    <script src="js/router.js"></script>
+    <script src="js/session.js"></script>
+    <script src="js/documents.js"></script>
+    <script src="js/journeys.js"></script>
+    <script src="js/memories.js"></script>
+    <script src="js/drafts.js"></script>
+    <script src="js/planner.js"></script>
+    <script src="js/database.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/settings.js"></script>
+    <script src="js/navigation.js"></script>
+    <script src="app.js?v=91"></script>
   </body>
 </html>

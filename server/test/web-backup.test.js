@@ -128,9 +128,9 @@ test('备份预览与确认使用真实 IndexedDB', {
             abort() { aborted++; },
           }),
         });
-        const result = await exportBackup().then(() => 'ok', e => e.name === 'QuotaExceededError' ? e.name : e.code || e.message);
-        const row = result === 'ok' ? (await readBackupFile(new Blob(blocks))).journeys[0] : null;
-        return [result, closed, aborted, databaseStatus.kind === 'success', row?.name || null];
+        const result = await database.exportBackup().then(() => 'ok', e => e.name === 'QuotaExceededError' ? e.name : e.code || e.message);
+        const row = result === 'ok' ? (await RedPandaBackup.readBackupFile(new Blob(blocks))).journeys[0] : null;
+        return [result, closed, aborted, database.status.kind === 'success', row?.name || null];
       };
       return [await runExport('ok'), await runExport('full'), await runExport('close'), await runExport('switch')];
     });
@@ -148,7 +148,7 @@ test('备份预览与确认使用真实 IndexedDB', {
         format: 'red-panda-backup', version: 1, journeys, memories,
       })], 'test.json');
       const codes = [];
-      const preview = (...args) => prepareImport(file(...args)).then(() => 'unexpected', e => e.code);
+      const preview = (...args) => database.prepareImport(file(...args)).then(() => 'unexpected', e => e.code);
       await putRecord('journeys', { id: 7, name: '原行程' });
       await putRecord('memories', { id: 'm', journeyId: 7, note: '原备注', media: [] });
       codes.push(await preview([{ id: 1 }, { id: '1' }]));
@@ -156,14 +156,14 @@ test('备份预览与确认使用真实 IndexedDB', {
       codes.push(await preview([], [{ id: 1 }, { id: '1' }]));
       codes.push(await preview([{ id: '7' }]));
       const memory = { id: 'm', journeyId: 7, note: '改写' };
-      const target = await prepareImport(file([{ id: 7, name: '修改' }, { id: '007' }], [memory]));
-      const linkedOnly = await prepareImport(file([], [memory]));
+      const target = await database.prepareImport(file([{ id: 7, name: '修改' }, { id: '007' }], [memory]));
+      const linkedOnly = await database.prepareImport(file([], [memory]));
       await putRecord('journeys', { id: '7', name: '其他行程' });
       codes.push(await preview([], [memory]));
       for (const plan of [target, linkedOnly]) {
-        codes.push(await commitImport(plan).then(() => 'unexpected', e => e.code));
+        codes.push(await database.commitImport(plan).then(() => 'unexpected', e => e.code));
       }
-      return [codes, (await storeAll('journeys')).map(j => [j.id, j.name]), (await storeAll('memories'))[0].note];
+      return [codes, (await localRepository.storeAll('journeys')).map(j => [j.id, j.name]), (await localRepository.storeAll('memories'))[0].note];
     });
     assert.deepEqual(result, [Array(7).fill('id_conflict'), [[7, '原行程'], ['7', '其他行程']], '原备注']);
   });
@@ -175,21 +175,21 @@ test('备份预览与确认使用真实 IndexedDB', {
         memories: [{ id: 'm', note: '新备注', media: [{ id: 1, ...media }] }],
       })], 'test.json');
       await putRecord('memories', { id: 'm', note: '原备注', media: [{ id: 1, blob: new Blob(['original']) }] });
-      await renderDatabase();
+      await database.renderDatabase();
       const put = IDBObjectStore.prototype.put;
       let writes = 0;
       IDBObjectStore.prototype.put = function (...args) { writes++; return put.apply(this, args); };
       const bad = [file({ size: 8 }), file({ size: 8, data: btoa('orig') }), file({ data: 'not valid!' }),
         new File([new Uint8Array([31, 139, 8])], 'broken.rpd'), new File(['{'], 'broken.json')];
       const errors = [];
-      for (const entry of bad) errors.push(await prepareImport(entry).then(() => false, e => e.code));
+      for (const entry of bad) errors.push(await database.prepareImport(entry).then(() => false, e => e.code));
       const good = file({ data: btoa('replacement') });
       good.arrayBuffer = () => { throw new Error('read the whole file'); };
-      renderImportReview(await prepareImport(good));
+      database.renderImportReview(await database.prepareImport(good));
       const shown = !document.getElementById('import-review').hidden;
       document.querySelector('[data-action="import-review-cancel"]').click();
-      const [memory] = await storeAll('memories');
-      return [errors, writes, shown, pendingImport, document.getElementById('import-review').hidden, await memory.media[0].blob.text()];
+      const [memory] = await localRepository.storeAll('memories');
+      return [errors, writes, shown, database.pendingImport, document.getElementById('import-review').hidden, await memory.media[0].blob.text()];
     });
     assert.deepEqual(result, [Array(5).fill('invalidFile'), 0, true, null, true, 'original']);
   });
@@ -210,7 +210,7 @@ test('备份预览与确认使用真实 IndexedDB', {
         peak = Math.max(peak, ++active);
         try { return await read.call(this); } finally { active--; }
       };
-      const plan = await prepareImport(new File([JSON.stringify({
+      const plan = await database.prepareImport(new File([JSON.stringify({
         format: 'red-panda-backup', version: 1, journeys: [], memories: incoming,
       })], 'media.json'));
       return [plan.memoryStats.identical, plan.mediaStats.identical, plan.mediaStats.updated, peak, reads];

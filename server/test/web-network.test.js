@@ -100,7 +100,7 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
           });
         },
       }));
-      const timeout = await api('/api/me', { timeout: 20 }).catch(error => error.code);
+      const timeout = await remoteApi('/api/me', { timeout: 20 }).catch(error => error.code);
       const ping = () => pingServer(state.server).catch(error => error.message);
       const unreachable = await ping();
       window.fetch = async () => new Response('{}', { status: 502 });
@@ -145,10 +145,10 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
           },
         }));
       };
-      setOnline(false);
+      network.setOnline(false);
       const recovery = connection.retry();
       await waitFor(() => release);
-      const error = await api('/api/map/config').catch(e => e.code);
+      const error = await remoteApi('/api/map/config').catch(e => e.code);
       const concurrent = fire();
       release();
       const results = await Promise.all([recovery, concurrent]);
@@ -204,16 +204,16 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
       const selected = old => picker() === old && !old.hidden &&
         old.querySelector('.origin-poi.active')?.textContent.includes('茶馆') &&
         !document.getElementById('origin-picker-confirm').disabled;
-      setOnline(true);
+      network.setOnline(true);
       renderSettings();
       const first = await choose();
       const partial = [state.online, selected(first)];
       await recover(profile);
       const restored = [state.online, selected(first)];
-      setOnline(false);
+      network.setOnline(false);
       await recover(() => new Response('{}', { status: 502 }));
       const failed = selected(first);
-      setOnline(false);
+      network.setOnline(false);
       await recover(() => {
         document.getElementById('origin-picker-back').click();
         return profile();
@@ -250,7 +250,7 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
         await responseReady;
         return new Response('{"user":{"id":704,"email":"online@example.invalid"}}');
       };
-      setOnline(false);
+      network.setOnline(false);
       const before = pageRevision;
       document.dispatchEvent(new Event('visibilitychange'));
       const retry = connection.retry();
@@ -277,10 +277,10 @@ test('选点和前台重连（真实页面，模拟地图 SDK 与网络）', {
         if (requests === 1) return new Promise(resolve => { finish = resolve; });
         return new Response('{"user":{"id":701,"email":"new@example.invalid"}}');
       };
-      setOnline(false);
+      network.setOnline(false);
       const failed = await connection.retry();
-      const { journey } = await api('/api/journeys', { method: 'POST', body: { name: '离线保存' } });
-      const saved = (await api('/api/journeys/' + journey.id)).journey.name;
+      const { journey } = await localRepository.localDataApi('/api/journeys', { method: 'POST', body: { name: '离线保存' } });
+      const saved = (await localRepository.localDataApi('/api/journeys/' + journey.id)).journey.name;
       const offline = [failed, state.online, saved, requests];
       alive = true;
       const recovery = connection.retry();

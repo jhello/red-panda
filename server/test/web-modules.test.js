@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..', '..', 'web');
+const entry = new URL('../../web/index.html', import.meta.url);
+const html = fs.readFileSync(entry, 'utf8');
+const scriptTags = [...html.matchAll(/<script\b[^>]*\ssrc\s*=\s*["']([^"']+)["'][^>]*>/gi)];
+const scripts = scriptTags.map(([, src]) => new URL(src, entry));
+const appSource = scripts.map(script => fs.readFileSync(script, 'utf8')).join('\n');
 
 const i18n = require(path.join(WEB_DIR, 'js', 'i18n.js'));
 const region = require(path.join(WEB_DIR, 'js', 'region.js'));
@@ -259,7 +264,6 @@ test('旧资料中的昵称不会覆盖当前账号的邮箱前缀', () => {
 
   const storageSource = fs.readFileSync(path.join(WEB_DIR, 'js', 'storage.js'), 'utf8');
   assert.match(storageSource, /existing\.displayNameCustom = true/);
-  const appSource = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   assert.match(appSource, /displayNameCustom !== true/);
 });
 
@@ -345,16 +349,42 @@ test('Service Worker 预缓存列表中的每个静态文件都真实存在', ()
   assert.ok(match, 'sw.js 缺少 PRECACHE_URLS');
   const urls = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
   assert.ok(urls.length >= 10);
+  for (const [tag] of scriptTags) assert.doesNotMatch(tag, /\s(?:async\b|type\s*=\s*["']?module\b)/i);
+  const sources = scripts.map(script => script.href);
+  assert.equal(new Set(sources).size, sources.length, '每个脚本只加载一次');
+  assert.equal(path.basename(scripts.at(-1).pathname), 'app.js');
+  assert.deepEqual(urls.filter(rel => /\.js(?:[?#]|$)/.test(rel)).map(rel => new URL(rel, entry).href), sources,
+    '预缓存脚本应与 index.html 的实际加载清单一致');
+  const app = fs.readFileSync(scripts.at(-1), 'utf8');
+  const fallback = /const modules = \[([^\]]+)\]/.exec(app);
+  const split = scripts.findIndex(script => script.pathname.endsWith('/js/sw-register.js'));
+  assert.ok(fallback && split > 0, '缺少旧版 HTML 用的顺序加载入口');
+  assert.deepEqual([...fallback[1].matchAll(/'([^']+)'/g)].map(([, name]) => new URL(`js/${name}.js`, entry).href),
+    sources.slice(split + 1, -1), '旧版 HTML 回退入口应加载同样的模块');
+  assert.ok(app.includes(`'${scriptTags.at(-1)[1]}'`), '回退入口应使用相同版本的 app.js');
 
   for (const rel of urls) {
     if (rel === './') continue;
-    const full = path.join(WEB_DIR, rel.replace(/^\.\//, ''));
+    const full = fileURLToPath(new URL(rel, entry));
     assert.equal(fs.existsSync(full), true, `Service Worker 预缓存文件不存在: ${rel}`);
   }
 });
 
+test('业务模块只用本地仓库或远端请求入口，旧本地路径只留在存储适配器', () => {
+  for (const script of scripts) {
+    const name = path.basename(script.pathname);
+    const source = fs.readFileSync(script, 'utf8');
+    if (name !== 'storage.js') {
+      assert.doesNotMatch(source, /\blocalDataApi\b|\/api\/(?:journeys|memories|me\/(?:documents|profile|locale|region|usual-origin(?!\/)))(?:\b|\/)/,
+        `${name} 不应使用旧本地路径`);
+    }
+    if (name !== 'api.js' && name !== 'connection.js') {
+      assert.doesNotMatch(source, /\bfetch(?:WithTimeout)?\s*\(/, `${name} 应通过统一的远端请求入口访问服务器`);
+    }
+  }
+});
+
 test('创建旅程背景图按文档基址解析，拆分 CSS 后仍指向 paintings/ 而非 css/paintings/', () => {
-  const appSource = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   assert.match(appSource, /function planBackgroundUrl\([^)]*\)\s*\{[\s\S]*?new URL\(path, document\.baseURI\)/);
   assert.match(appSource, /const background = planBackgroundUrl\(plan\.backgroundIndex\)/);
 
@@ -367,7 +397,6 @@ test('创建旅程背景图按文档基址解析，拆分 CSS 后仍指向 paint
 });
 
 test('地图配置请求失败时透传错误，不再误报为未配置 Key', () => {
-  const appSource = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const match = /const mapConfig = \(\) => \{([\s\S]*?)\n    \};/.exec(appSource);
   assert.ok(match, '找不到 mapConfig');
   assert.doesNotMatch(match[1], /\.catch\(\(\) => \(\{\}\)\)/);
@@ -379,7 +408,6 @@ test('地图配置请求失败时透传错误，不再误报为未配置 Key', (
 
 test('备份失败码全部本地化，导入改为页面确认卡片并按后缀筛选', () => {
   const backupSource = fs.readFileSync(path.join(WEB_DIR, 'js', 'backup.js'), 'utf8');
-  const appSource = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const javaSource = fs.readFileSync(
     path.resolve(HERE, '..', '..', 'android', 'app', 'src', 'main', 'java', 'com', 'redpanda', 'app', 'MainActivity.java'),
     'utf8',
@@ -405,7 +433,7 @@ test('备份失败码全部本地化，导入改为页面确认卡片并按后�
   // Import no longer uses a native confirm dialog; details are shown in-page.
   assert.doesNotMatch(appSource, /confirm\(t\('backup\.importConfirm'\)\)/);
   assert.match(appSource, /data-action="import-review-confirm"/);
-  assert.match(appSource, /function prepareImport\(file\)/);
+  assert.match(appSource, /async function prepareImport\(file, current = \(\) => true\)/);
   assert.match(appSource, /async function commitImport\(plan\)/);
 
   // Statuses and the pending review card are rendered from factories, so switching
@@ -424,7 +452,6 @@ test('备份失败码全部本地化，导入改为页面确认卡片并按后�
 });
 
 test('证件与签证添加页不保留应用内返回按钮，交由系统返回调用', () => {
-  const appSource = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   assert.doesNotMatch(appSource, /data-doc-action="back"/);
   assert.doesNotMatch(appSource, /class="btn ghost doc-back"/);
   assert.match(appSource, /Documents & visas have no in-page back button/);
@@ -440,12 +467,12 @@ test('证件与签证添加页不保留应用内返回按钮，交由系统返�
 
 test('应用内流程不使用阻断对话框，系统权限走标准授权页', () => {
   const jsDir = path.join(WEB_DIR, 'js');
-  const webFiles = [
-    path.join(WEB_DIR, 'index.html'),
-    path.join(WEB_DIR, 'app.js'),
+  const webFiles = new Set([
+    fileURLToPath(entry),
+    ...scripts.map(script => fileURLToPath(script)),
     ...fs.readdirSync(jsDir).filter((file) => file.endsWith('.js')).map((file) => path.join(jsDir, file)),
-  ];
-  const webSource = webFiles.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+  ]);
+  const webSource = [...webFiles].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   const javaSource = fs.readFileSync(
     path.resolve(HERE, '..', '..', 'android', 'app', 'src', 'main', 'java', 'com', 'redpanda', 'app', 'MainActivity.java'),
     'utf8',

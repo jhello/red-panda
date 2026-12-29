@@ -1,7 +1,7 @@
 /* global self, caches, fetch */
 'use strict';
 
-const CACHE_VERSION = 'red-panda-shell-v90';
+const CACHE_VERSION = 'red-panda-shell-v91';
 const SHELL_TIMEOUT_MS = 4000;
 const PRECACHE_URLS = [
   './',
@@ -19,7 +19,20 @@ const PRECACHE_URLS = [
   './js/media.js',
   './js/backup.js',
   './js/sw-register.js',
-  './app.js',
+  './js/api.js',
+  './js/maps.js',
+  './js/router.js',
+  './js/session.js',
+  './js/documents.js',
+  './js/journeys.js',
+  './js/memories.js',
+  './js/drafts.js',
+  './js/planner.js',
+  './js/database.js',
+  './js/auth.js',
+  './js/settings.js',
+  './js/navigation.js',
+  './app.js?v=91',
   './icon-192.png',
   './icon-512.png',
   './logo.png',
@@ -28,6 +41,12 @@ const PRECACHE_URLS = [
   './paintings/neuschwanstein.jpg',
 ];
 const SHELL_PATHS = new Set(PRECACHE_URLS.map((path) => new URL(path, self.registration.scope).pathname));
+// Load HTML and its scripts from the same completed installation. A normal
+// page visit must never overwrite half of the running shell during an update.
+const BOOT_URLS = new Map(PRECACHE_URLS
+  .filter(path => path === './' || /\.(?:html|js)(?:\?|$)/.test(path))
+  .map(path => new URL(path, self.registration.scope))
+  .map(url => [url.pathname, url.href]));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -84,8 +103,18 @@ async function fetchAsset(event, shell, wide) {
   }
 }
 
-async function networkFirst(event, url) {
+async function serveAsset(event, url) {
   const { request } = event;
+  const boot = BOOT_URLS.get(url.pathname);
+  if (boot) {
+    try {
+      const installed = await caches.open(CACHE_VERSION);
+      const cached = await installed.match(boot);
+      if (cached) return cached;
+    } catch {
+      // Cache storage can be unavailable even in an active worker.
+    }
+  }
   const navigate = request.mode === 'navigate' && url.href.startsWith(self.registration.scope);
   const jpg = url.pathname.replace(/-wide\.png$/, '.jpg');
   const wide = jpg !== url.pathname && SHELL_PATHS.has(jpg);
@@ -114,5 +143,5 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   if (url.pathname === self.location.pathname) return;
-  event.respondWith(networkFirst(event, url));
+  event.respondWith(serveAsset(event, url));
 });

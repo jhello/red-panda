@@ -27,7 +27,10 @@ async function setup() {
     }
     await putRecord('memories', { id: i, journeyId: 'trip_a', note: '原记录', media });
   }
-  await renderDatabase();
+  // Older checkouts kept these functions in the entry script.
+  const operations = typeof database === 'undefined' ? { renderDatabase, exportBackup, prepareImport, commitImport } : database;
+  const readAll = typeof localRepository === 'undefined' ? storeAll : localRepository.storeAll;
+  await operations.renderDatabase();
   let file, plan, start, first, parts;
   window.AndroidBackup = {
     beginBackup() { parts = []; return true; },
@@ -44,18 +47,18 @@ async function setup() {
   };
   window.measureBackup = async (phase) => {
     start = performance.now();
-    if (phase === 'export') await exportBackup();
-    if (phase === 'preview') plan = await prepareImport(file);
-    if (phase === 'commit') await commitImport(plan);
+    if (phase === 'export') await operations.exportBackup();
+    if (phase === 'preview') plan = await operations.prepareImport(file);
+    if (phase === 'commit') await operations.commitImport(plan);
     const ms = performance.now() - start;
     return { ms, ...(phase === 'export' ? { first, bytes: file.size } : {}) };
   };
   window.editBackupFixture = async () => {
-    for (const memory of await storeAll('memories')) {
+    for (const memory of await readAll('memories')) {
       await putRecord('memories', { ...memory, note: '待恢复' });
     }
   };
-  window.checkBackupFixture = async () => (await storeAll('memories')).map(m =>
+  window.checkBackupFixture = async () => (await readAll('memories')).map(m =>
     [m.note, m.media.reduce((sum, item) => sum + item.blob.size, 0)]);
 }
 

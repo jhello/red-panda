@@ -140,7 +140,7 @@ export function openDatabase(dbPath) {
     ),
     sessionByHash: db.prepare(
       `SELECT s.token_hash, s.user_id, s.expires_at, s.last_seen_at,
-              u.email, u.email_verified,
+              u.email, u.email_verified, u.last_seen_at AS user_last_seen_at,
               u.created_at AS user_created_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`,
@@ -206,10 +206,6 @@ export function openDatabase(dbPath) {
       statements.touchLogin.run(now, now, userId);
     },
 
-    touchSeen(userId, now) {
-      statements.touchSeen.run(now, userId);
-    },
-
     markEmailVerified(userId) {
       statements.verifyEmail.run(userId);
     },
@@ -243,8 +239,41 @@ export function openDatabase(dbPath) {
       return statements.sessionByHash.get(tokenHash);
     },
 
-    touchSession(tokenHash, now, expiresAt) {
-      statements.touchSession.run(now, expiresAt, tokenHash);
+    authenticateSession(tokenHash, windowMs) {
+      // Missing tokens and repeated requests in the same millisecond do not
+      // need a writer lock. A changed session window still requires renewal.
+      const previous = statements.sessionByHash.get(tokenHash);
+      if (!previous) return null;
+      const checkedAt = Date.now();
+      const expiry = Date.parse(previous.expires_at);
+      if (expiry > checkedAt && expiry === checkedAt + windowMs &&
+          previous.user_last_seen_at === previous.last_seen_at && Date.parse(previous.last_seen_at) === checkedAt) {
+        return previous;
+      }
+
+      // A different connection could revoke or renew the session while we
+      // wait for the writer lock. Recheck the row and clock under that lock.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        let row = statements.sessionByHash.get(tokenHash);
+        const now = Date.now();
+        if (row && Date.parse(row.expires_at) > now) {
+          const seenAt = new Date(now).toISOString();
+          const expiresAt = new Date(now + windowMs).toISOString();
+          if (row.user_last_seen_at !== seenAt) statements.touchSeen.run(seenAt, row.user_id);
+          if (row.last_seen_at !== seenAt || row.expires_at !== expiresAt) {
+            statements.touchSession.run(seenAt, expiresAt, tokenHash);
+          }
+        } else if (row) {
+          statements.deleteSession.run(tokenHash);
+          row = null;
+        }
+        db.exec('COMMIT');
+        return row;
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch { /* SQLite may already have rolled back. */ }
+        throw error;
+      }
     },
 
     deleteSession(tokenHash) {

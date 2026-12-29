@@ -28,12 +28,14 @@
 - `server/src/`：服务端模块（`config.js`、`auth.js`、`db.js`、`rate-limit.js`、`http-utils.js`、`static.js`、`ai.js`、`mailer.js`、`emails.js`、`routes/*`、`app.js`、`server.js`）。
 - `server/test/`：自动化测试，使用 `cd server && node --test` 运行。
 - `web/`：共享前端入口（`index.html`、`sw.js`、`manifest.webmanifest`、`config.js`、`connection.js`、`app.js`）以及按职责拆分的脚本与样式。
+- `web/js/`：业务模块由 `app.js` 装配。账号内数据走 `localRepository`，认证、邮件、AI 和地图代理走 `remoteApi`。页面退出要释放监听器、定时器和媒体链接，异步回写前核对页面与会话。
+- 更新离线入口时同步 `index.html`、`sw.js` 的预缓存清单和 `app.js` 的旧版加载顺序。HTML 与脚本按已安装版本读取，发布改动时一起更新 `CACHE_VERSION` 和入口脚本版本。
 - `docs/`：服务端、Android、HTTP API 与授权文档。
 
 ## 验证命令
 
 - 全部测试：`cd server && node --test`
-- 前端静态语法检查：`node --check web/*.js web/js/*.js`（视实际文件而定）
+- 前端逐文件语法检查用 `for file in web/*.js web/js/*.js; do node --check "$file" || exit 1; done`
 - Android 构建（需本地安装 Android SDK 与 JDK 17+）：`./scripts/build-android.sh`
 
 ## 协作与进度
