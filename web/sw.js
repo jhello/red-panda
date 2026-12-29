@@ -1,7 +1,8 @@
 /* global self, caches, fetch */
 'use strict';
 
-const CACHE_VERSION = 'red-panda-shell-v89';
+const CACHE_VERSION = 'red-panda-shell-v90';
+const SHELL_TIMEOUT_MS = 4000;
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -26,6 +27,7 @@ const PRECACHE_URLS = [
   './paintings/louvre.jpg',
   './paintings/neuschwanstein.jpg',
 ];
+const SHELL_PATHS = new Set(PRECACHE_URLS.map((path) => new URL(path, self.registration.scope).pathname));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -51,33 +53,66 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function fetchAsset(event, shell, wide) {
+  const { request } = event;
+  const controller = shell || wide ? new AbortController() : null;
+  const timer = controller && setTimeout(() => controller.abort(), SHELL_TIMEOUT_MS);
+  try {
+    const response = await fetch(request, controller ? { signal: controller.signal } : undefined);
+    if (!response.ok || response.type !== 'basic') return response;
+
+    const copy = response.clone();
+    const write = caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy));
+    if (shell) {
+      // Headers alone do not guarantee a usable script or stylesheet. The
+      // cache write reads the entire body and only commits a complete copy.
+      // Keep the original Response (including its URL and headers) for the page.
+      try {
+        await write;
+      } catch {
+        // A quota error may have interrupted the write, not the download.
+        // Check the stream before deciding whether to use the cached fallback.
+        await response.clone().blob();
+      }
+    } else {
+      // Stream large, on-demand paintings while the cache fills in parallel.
+      event.waitUntil(write.catch(() => {}));
+    }
+    return response;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function networkFirst(event, url) {
+  const { request } = event;
+  const navigate = request.mode === 'navigate' && url.href.startsWith(self.registration.scope);
+  const jpg = url.pathname.replace(/-wide\.png$/, '.jpg');
+  const wide = jpg !== url.pathname && SHELL_PATHS.has(jpg);
+  const shell = SHELL_PATHS.has(url.pathname) || (navigate && !wide);
+  const response = await fetchAsset(event, shell, wide).catch(() => null);
+  if (response && (!(shell || wide) || response.status < 500)) return response;
+
+  // A fallback is only a response to this request. Never store the small
+  // painting under the wide PNG URL, so the next online request can upgrade.
+  try {
+    const cache = await caches.open(CACHE_VERSION);
+    let cached = await cache.match(request);
+    if (!cached && wide) cached = await cache.match(request, { ignoreSearch: true }) || await cache.match(jpg);
+    if (!cached && shell && url.search) cached = await cache.match(url.pathname);
+    if (!cached && navigate && !wide) cached = await cache.match('./index.html');
+    if (cached) return cached;
+  } catch {
+    // If storage is unavailable, preserve any HTTP error from the server.
+  }
+  return response || Response.error();
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
-
-  // Network-first so online refreshes pick up new releases immediately, while
-  // offline refreshes fall back to the cached shell without showing an error page.
-  event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response && response.ok && response.type === 'basic') {
-          const copy = response.clone();
-          caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
-        }
-        return response;
-      })
-      .catch(async () => {
-        const cached = await caches.match(request);
-        if (cached) return cached;
-        if (request.mode === 'navigate') {
-          const fallback = await caches.match('./index.html');
-          if (fallback) return fallback;
-        }
-        throw new Error('Offline and not cached');
-      }),
-  );
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  if (url.pathname === self.location.pathname) return;
+  event.respondWith(networkFirst(event, url));
 });

@@ -37,6 +37,7 @@
   }
 
   function bytesToBase64(bytes) {
+    if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
     if (typeof Buffer !== 'undefined' && typeof window === 'undefined') {
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
     }
@@ -50,6 +51,7 @@
 
   function base64ToUint8Array(base64) {
     if (!base64) return new Uint8Array(0);
+    if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(base64);
     if (typeof Buffer !== 'undefined' && typeof window === 'undefined') {
       const buf = Buffer.from(base64, 'base64');
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -71,6 +73,9 @@
   }
 
   function blobToBase64(blob) {
+    if (typeof Uint8Array.prototype.toBase64 === 'function') {
+      return blob.arrayBuffer().then((buffer) => bytesToBase64(new Uint8Array(buffer)));
+    }
     return new Promise((resolve, reject) => {
       if (typeof FileReader !== 'undefined') {
         const reader = new FileReader();
@@ -81,6 +86,99 @@
       }
       blob.arrayBuffer().then((buf) => resolve(bytesToBase64(new Uint8Array(buf)))).catch(reject);
     });
+  }
+
+  // Keep the version-1 JSON representation. Splitting media on multiples of
+  // three bytes leaves padding only at the very end of a data string.
+  async function* backupParts({ journeys, memories, settings }, check, progress) {
+    const lastField = (object, field) => {
+      const json = JSON.stringify(object);
+      return json.slice(0, -1) + (json === '{}' ? '' : ',') + `"${field}":`;
+    };
+    yield '{"format":"red-panda-backup","schemaVersion":1,"version":1,"journeys":[';
+    for (let i = 0; i < journeys.length; i++) {
+      yield (i ? ',' : '') + JSON.stringify(journeys[i]);
+    }
+    yield '],"memories":[';
+    let done = 0;
+    for (let i = 0; i < memories.length; i++) {
+      const { media = [], ...memory } = memories[i];
+      yield (i ? ',' : '') + lastField(memory, 'media') + '[';
+      for (let j = 0; j < media.length; j++) {
+        const { blob, url: _url, data: _data, ...item } = media[j];
+        yield (j ? ',' : '') + lastField(item, 'data') + '"';
+        for (let off = 0; off < (blob?.size || 0); off += DEFAULT_CHUNK_BYTES) {
+          const encoded = await blobToBase64(blob.slice(off, off + DEFAULT_CHUNK_BYTES));
+          check();
+          yield encoded;
+        }
+        yield '"}';
+        progress(i + 1, ++done);
+      }
+      if (!media.length) progress(i + 1, done);
+      yield ']}';
+    }
+    yield '],"settings":[';
+    for (let i = 0; i < settings.length; i++) {
+      yield (i ? ',' : '') + JSON.stringify(settings[i]);
+    }
+    yield ']}';
+  }
+
+  function compressedBackup(snapshot, check = () => {}, progress = () => {}) {
+    const parts = backupParts(snapshot, check, progress);
+    const encoder = new TextEncoder();
+    return new ReadableStream({
+      async pull(controller) {
+        check();
+        const { done, value } = await parts.next();
+        if (done) controller.close();
+        else controller.enqueue(encoder.encode(value));
+      },
+      cancel() { return parts.return(); },
+    }).pipeThrough(new CompressionStream('gzip'));
+  }
+
+  // Read only the magic bytes up front. Response.json consumes the stream
+  // without retaining the source file and its decompressed buffer in JS.
+  async function readBackupFile(file) {
+    let header, stream;
+    try {
+      const source = typeof file.stream === 'function' ? file : new Blob([await file.arrayBuffer()]);
+      header = new Uint8Array(await source.slice(0, 2).arrayBuffer());
+      stream = source.stream();
+    } catch {
+      throw backupError('readFailed');
+    }
+    try {
+      if (header[0] === 0x1f && header[1] === 0x8b) {
+        stream = stream.pipeThrough(new DecompressionStream('gzip'));
+      }
+      return await new Response(stream).json();
+    } catch {
+      throw backupError('invalidFile');
+    }
+  }
+
+  function decodeBackupMedia(item) {
+    const { data, url: _url, ...metadata } = item || {};
+    if (!data || typeof data !== 'string') throw backupError('invalidFile');
+    const step = DEFAULT_CHUNK_BYTES / 3 * 4;
+    const parts = [];
+    try {
+      for (let i = 0; i < data.length; i += step) {
+        const chunk = data.slice(i, i + step);
+        if (i + step < data.length && chunk.includes('=')) throw backupError('invalidFile');
+        parts.push(new Blob([base64ToUint8Array(chunk)]));
+      }
+    } catch {
+      throw backupError('invalidFile');
+    }
+    const blob = new Blob(parts, { type: metadata.mime || 'application/octet-stream' });
+    if (!blob.size || (metadata.size != null && Number(metadata.size) !== blob.size)) {
+      throw backupError('invalidFile');
+    }
+    return { ...metadata, blob };
   }
 
   function stableValue(value) {
@@ -112,39 +210,69 @@
     return `${(hash >>> 0).toString(16)}:${blob.size}:${blob.type}`;
   }
 
-  async function backupRecordSignature(record, includeMedia = false) {
+  async function backupRecordSignature(record, includeMedia = false, fingerprints = new WeakMap()) {
+    async function fingerprint(blob) {
+      if (!blob) return '';
+      if (!fingerprints.has(blob)) fingerprints.set(blob, await blobFingerprint(blob));
+      return fingerprints.get(blob);
+    }
     const base = { ...record };
     if (record.blob) {
-      base.blobFingerprint = await blobFingerprint(record.blob);
+      base.blobFingerprint = await fingerprint(record.blob);
       delete base.blob;
     }
     if (includeMedia) {
-      base.media = await Promise.all(
-        (record.media || []).map(async (item) => ({
-          ...item,
-          blobFingerprint: await blobFingerprint(item.blob),
-          blob: undefined,
-          data: undefined,
-          url: undefined,
-        })),
-      );
+      base.media = [];
+      for (const item of record.media || []) {
+        base.media.push({ ...item, blobFingerprint: await fingerprint(item.blob) });
+      }
     }
     return JSON.stringify(stableValue(base));
   }
 
-  async function compareBackupRecords(incoming, existing, includeMedia = false) {
-    const oldById = new Map(existing.map((x) => [String(x.id), x]));
+  // IDB distinguishes 7 and "7", but a route can represent both as /7.
+  // Reject collisions before preview and recheck against live keys on commit.
+  function checkBackupKeys(incoming, existing = [], references = []) {
+    const keys = new Map();
+    for (const id of incoming) {
+      const text = String(id);
+      if (keys.has(text)) throw backupError('id_conflict');
+      keys.set(text, id);
+    }
+    const linked = new Set(references.map(String));
+    for (const id of existing) {
+      const text = String(id);
+      if (keys.has(text) && keys.get(text) !== id) throw backupError('id_conflict');
+      if (linked.has(text)) keys.set(text, id);
+    }
+  }
+
+  // Attachments have no global primary key. A backup may legitimately reuse
+  // the same ID in different memories, or more than once in a single memory.
+  function mediaForComparison(memories) {
+    return memories.flatMap(memory => {
+      const occurrences = new Map();
+      return (memory.media || []).map(item => {
+        const n = occurrences.get(item.id) || 0;
+        occurrences.set(item.id, n + 1);
+        return { ...item, id: JSON.stringify([memory.id, item.id, n]) };
+      });
+    });
+  }
+
+  async function compareBackupRecords(incoming, existing, includeMedia = false, fingerprints = new WeakMap()) {
+    const oldById = new Map(existing.map((x) => [x.id, x]));
     const result = { old: existing.length, added: 0, identical: 0, updated: 0, records: [] };
     for (const item of incoming) {
-      const old = oldById.get(String(item.id));
+      const old = oldById.get(item.id);
       if (!old) {
         result.added += 1;
         result.records.push(item);
         continue;
       }
       const [a, b] = await Promise.all([
-        backupRecordSignature(item, includeMedia),
-        backupRecordSignature(old, includeMedia),
+        backupRecordSignature(item, includeMedia, fingerprints),
+        backupRecordSignature(old, includeMedia, fingerprints),
       ]);
       if (a === b) result.identical += 1;
       else {
@@ -224,6 +352,18 @@
     ) {
       return { ok: false, errorCode: 'incomplete' };
     }
+    // Detect ambiguous legacy IDs before sanitization can redirect both
+    // sets of associated memories to the same newly generated key.
+    for (const rows of [normalized.journeys, normalized.memories]) {
+      if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+        return { ok: false, errorCode: 'invalidFile' };
+      }
+      try {
+        checkBackupKeys(rows.map(row => row.id).filter(id => id != null));
+      } catch (error) {
+        return { ok: false, errorCode: error.code || 'invalidFile' };
+      }
+    }
     return { ok: true, schemaVersion, data: sanitizeBackupData(normalized) };
   }
 
@@ -245,11 +385,6 @@
     }
   }
 
-  /**
-   * Save a backup Blob through Android's native bridge. Uses chunked streaming
-   * when supported by the host APK so large media backups do not hit WebView
-   * IPC memory limits, and falls back to single-call saveBackup on older APKs.
-   */
   /** Machine-readable backup failure codes; the UI localizes them with t(). */
   function backupError(code) {
     const error = new Error(code);
@@ -257,38 +392,82 @@
     return error;
   }
 
-  async function saveBackupViaAndroid(androidBridge, filename, fileBlob, onProgress = null) {
+  // CompressionStream yields arbitrary block sizes. Reuse one aligned buffer
+  // and send it as soon as it fills, before reading the rest of the backup.
+  async function sendBackupChunks(stream, append) {
+    const reader = stream.getReader();
+    const buffer = new Uint8Array(DEFAULT_CHUNK_BYTES);
+    let filled = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        let offset = 0;
+        while (offset < value.length) {
+          const n = Math.min(buffer.length - filled, value.length - offset);
+          buffer.set(value.subarray(offset, offset + n), filled);
+          filled += n;
+          offset += n;
+          if (filled === buffer.length) {
+            append(buffer);
+            filled = 0;
+          }
+        }
+      }
+      if (filled) append(buffer.subarray(0, filled));
+    } catch (error) {
+      await reader.cancel(error).catch(() => {});
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function saveBackupViaAndroid(androidBridge, filename, source, onProgress = null, check = () => {}) {
     const canChunk =
       typeof androidBridge?.beginBackup === 'function' &&
       typeof androidBridge?.appendBackupChunk === 'function' &&
       typeof androidBridge?.finishBackup === 'function';
 
+    const stream = source instanceof Blob ? source.stream() : source;
+    if (root.__backupSaveResult) {
+      await stream.cancel().catch(() => {});
+      throw backupError('busy');
+    }
     return new Promise((resolve, reject) => {
+      let started = false;
       const done = (ok, message) => {
-        if (typeof window !== 'undefined') window.__backupSaveResult = null;
+        if (root.__backupSaveResult !== done) return;
+        root.__backupSaveResult = null;
         if (ok) resolve(message);
         else reject(backupError(message || 'saveFailed'));
       };
-      if (typeof window !== 'undefined') window.__backupSaveResult = done;
+      root.__backupSaveResult = done;
 
       (async () => {
+        check();
         if (canChunk) {
-          const started = androidBridge.beginBackup(filename);
+          started = androidBridge.beginBackup(filename);
           if (!started) throw backupError('streamStartFailed');
-          const buf = await fileBlob.arrayBuffer();
-          const chunks = arrayBufferToBase64Chunks(buf);
-          for (let i = 0; i < chunks.length; i++) {
-            const ok = androidBridge.appendBackupChunk(chunks[i]);
-            if (!ok) throw backupError('chunkWriteFailed');
-            if (onProgress) onProgress(Math.round(((i + 1) / Math.max(1, chunks.length)) * 100));
-          }
+          let sent = 0;
+          await sendBackupChunks(stream, bytes => {
+            check();
+            if (!androidBridge.appendBackupChunk(bytesToBase64(bytes))) throw backupError('chunkWriteFailed');
+            sent += bytes.length;
+            if (source.size && onProgress) onProgress(Math.round(sent / source.size * 100));
+          });
+          check();
+          if (!source.size && onProgress) onProgress(100);
           androidBridge.finishBackup();
           return;
         }
-        const base64 = await blobToBase64(fileBlob);
+        // Old APKs have a single call accepting one Base64 string.
+        const base64 = await blobToBase64(await new Response(stream).blob());
+        check();
         androidBridge.saveBackup(filename, base64);
-      })().catch((error) => {
-        if (typeof androidBridge?.cancelBackup === 'function') {
+      })().catch(async (error) => {
+        if (!stream.locked) await stream.cancel().catch(() => {});
+        if (started && typeof androidBridge?.cancelBackup === 'function') {
           try { androidBridge.cancelBackup(); } catch {}
         }
         done(false, error?.code || error?.message || 'saveFailed');
@@ -307,6 +486,11 @@
     base64ToUint8Array,
     arrayBufferToBase64Chunks,
     blobToBase64,
+    compressedBackup,
+    readBackupFile,
+    decodeBackupMedia,
+    checkBackupKeys,
+    mediaForComparison,
     stableValue,
     blobFingerprint,
     backupRecordSignature,

@@ -13,7 +13,7 @@ export const chrome = [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find((p) => p && existsSync(p));
 
-export async function openBrowser(t) {
+export async function openBrowser(t, sourceDir = web) {
   const tmp = join(root, '.tmp');
   mkdirSync(tmp, { recursive: true });
   const dir = mkdtempSync(join(tmp, 'web-test-'));
@@ -86,7 +86,7 @@ export async function openBrowser(t) {
   // Keep dynamic assets relative to the document. A <base> tag changes
   // history.replaceState too, so use the same directory layout as the APK.
   const www = join(dir, 'www');
-  cpSync(web, www, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  cpSync(sourceDir, www, { recursive: true, mode: constants.COPYFILE_FICLONE });
   const fixture = join(www, 'index.html');
   const html = readFileSync(fixture, 'utf8');
   const entry = '<script src="app.js"></script>';
@@ -135,5 +135,5 @@ export async function openBrowser(t) {
     await evaluate("localStorage.clear(); window.fetch = () => { throw new Error('Unexpected network request'); }; void 0");
     return evaluate(source.replace(boot, () => testBody));
   }
-  return { page, evaluate, run };
+  return { page, evaluate, run, browser: send };
 }

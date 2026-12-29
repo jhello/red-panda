@@ -15,20 +15,20 @@
   // 免得服务器中途挂掉时在线功能干等几十秒。
   const STALE_MS = 8000;
 
-  // Older Android WebViews implement AbortController but not AbortSignal.timeout.
-  async function fetchWithTimeout(fetchImpl, url, options, timeout) {
-    if (typeof global.AbortSignal?.timeout === 'function') {
-      return fetchImpl(url, { ...options, signal: global.AbortSignal.timeout(timeout) });
-    }
-    const controller = new AbortController();
-    const timer = global.setTimeout(() => controller.abort(), timeout);
+  // fetch resolves at the headers. Keep the same deadline while consuming
+  // the body, including on older WebViews without AbortSignal.timeout.
+  async function fetchWithTimeout(fetchImpl, url, options, timeout, readResponse) {
+    const controller = typeof global.AbortSignal?.timeout === 'function' ? null : new AbortController();
+    const signal = controller ? controller.signal : global.AbortSignal.timeout(timeout);
+    const timer = controller ? global.setTimeout(() => controller.abort(), timeout) : null;
     try {
-      return await fetchImpl(url, { ...options, signal: controller.signal });
+      const response = await fetchImpl(url, { ...options, signal });
+      return readResponse ? await readResponse(response) : response;
     } catch (error) {
-      if (controller.signal.aborted) throw new DOMException('Request timed out', 'TimeoutError');
+      if (signal.aborted) throw new DOMException('Request timed out', 'TimeoutError');
       throw error;
     } finally {
-      global.clearTimeout(timer);
+      if (controller) global.clearTimeout(timer);
     }
   }
 
@@ -51,7 +51,7 @@
     let online = null; // null = 未知，true = 在线，false = 离线
     let timer = null;
     let delay = MIN_DELAY_MS;
-    let probing = false;
+    let reconnecting = null;
     let stopped = false;
     let lastCheck = 0; // 上次探测的时间戳
 
@@ -61,11 +61,9 @@
       if (!server || !fetchImpl) return false;
       lastCheck = now();
       try {
-        const response = await fetchWithTimeout(fetchImpl, `${server}/api/health`, {
+        const data = await fetchWithTimeout(fetchImpl, `${server}/api/health`, {
           headers: { Accept: 'application/json' },
-        }, timeout);
-        if (!response.ok) return false;
-        const data = await response.json().catch(() => null);
+        }, timeout, response => response.ok ? response.json() : null);
         return Boolean(data && data.ok === true);
       } catch {
         return false;
@@ -78,6 +76,8 @@
       online = alive;
       // 变成在线说明刚探测成功，短时间内不用再探。
       if (alive) {
+        if (timer) global.clearTimeout(timer);
+        timer = null;
         delay = MIN_DELAY_MS;
         lastCheck = now();
       }
@@ -88,34 +88,34 @@
     /** 安排下一次重连检查。 */
     function schedule() {
       if (timer || stopped) return;
-      timer = setTimeout(async () => {
+      timer = global.setTimeout(() => {
         timer = null;
-        if (stopped || online !== false || probing) return;
-        probing = true;
-        const alive = await probe(3000);
-        probing = false;
-        if (alive) {
-          setStatus(true);
-          await onReconnect(true);
-          return;
-        }
-        delay = Math.min(delay * 2, MAX_DELAY_MS);
-        schedule();
+        if (!stopped && online === false) return reconnect(true);
       }, delay);
       if (timer && typeof timer.unref === 'function') timer.unref();
     }
 
-    /** 立刻检查一次；连上就恢复在线功能。 */
-    async function retry() {
-      const alive = await probe(4000);
-      if (alive) {
-        setStatus(true);
-        await onReconnect(true);
-        return true;
-      }
-      setStatus(false);
-      schedule();
-      return false;
+    /** 定时重试和前台恢复共用一次探测，直到恢复回调完成。 */
+    function reconnect(background) {
+      if (reconnecting) return reconnecting;
+      reconnecting = probe(background ? 3000 : 4000).then(async (alive) => {
+        if (stopped) return false;
+        const changed = setStatus(alive);
+        if (alive) {
+          if (changed) await onReconnect(true);
+        } else if (background) delay = Math.min(delay * 2, MAX_DELAY_MS);
+        return !stopped && online === true;
+      }).finally(() => {
+        reconnecting = null;
+        // Another request can go offline during account sync. Its timer may
+        // already have fired and joined this same in-flight recovery.
+        if (online === false) schedule();
+      });
+      return reconnecting;
+    }
+
+    function retry() {
+      return reconnect(false);
     }
 
     /** 在线功能的前置检查：连不上就别白等网络超时。 */
@@ -126,6 +126,7 @@
         schedule();
         return false;
       }
+      if (reconnecting) return reconnecting;
       const alive = await probe(timeout);
       setStatus(alive);
       if (alive) return true;
@@ -142,7 +143,7 @@
     function stop() {
       stopped = true;
       if (timer) {
-        clearTimeout(timer);
+        global.clearTimeout(timer);
         timer = null;
       }
     }

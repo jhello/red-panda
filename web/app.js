@@ -97,8 +97,11 @@
     formatBytes,
     byteSize,
     formatBackupFilename,
-    base64ToUint8Array,
-    blobToBase64,
+    compressedBackup,
+    readBackupFile,
+    decodeBackupMedia,
+    checkBackupKeys,
+    mediaForComparison,
     compareBackupRecords,
     parseBackupEnvelope,
     estimateDeviceStorage,
@@ -106,16 +109,7 @@
     saveBackupViaAndroid,
   } = window.RedPandaBackup;
 
-  const {
-    localDbName,
-    storeAll,
-    transaction,
-    readDrafts,
-    updateDraft,
-    clearMediaObjectUrls,
-    hydrateClientProfile,
-    localDataApi,
-  } = window.RedPandaStorage.createLocalStorage({
+  const localRepository = window.RedPandaStorage.createLocalStorage({
     getUser: () => state.user,
     getSession: () => state.session,
     getLocale: () => getLocale(),
@@ -137,6 +131,15 @@
     t: (key, vars) => t(key, vars),
     ApiError,
   });
+  const {
+    localDbName,
+    storeAll,
+    transaction,
+    readDrafts,
+    updateDraft,
+    clearMediaObjectUrls,
+    hydrateClientProfile,
+  } = localRepository;
 
   // ---- i18n ----------------------------------------------------------------
 
@@ -924,7 +927,7 @@
     const pathname = path.split('?')[0];
     if (/^\/api\/(journeys|memories)(\/|$)/.test(pathname) || ['/api/me/profile', '/api/me/locale', '/api/me/usual-origin', '/api/me/region', '/api/me/documents'].includes(pathname)) {
       if (!state.user) throw new ApiError(t('api.sessionExpired'), 401, 'unauthorized');
-      const local = await localDataApi(path, options);
+      const local = await localRepository.localDataApi(path, options);
       checkSession(session);
       if (local === null) throw new ApiError(t('api.not_found'), 405, 'method_not_allowed');
       return local;
@@ -942,13 +945,20 @@
     if (body !== undefined && !raw) headers['Content-Type'] = 'application/json';
     if (raw && contentType) headers['Content-Type'] = contentType;
 
-    let response;
+    let response, text;
     try {
-      response = await RedPandaConnection.fetchWithTimeout(fetch, `${state.server}${path}`, {
+      text = await RedPandaConnection.fetchWithTimeout(fetch, `${state.server}${path}`, {
         method,
         headers,
         body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
-      }, timeout);
+      }, timeout, result => {
+        checkSession(session);
+        response = result;
+        // The headers prove reachability now. A slow body must not undo
+        // another request's later transition to offline.
+        if (state.online !== true) setOnline(true);
+        return result.text();
+      });
     } catch (error) {
       checkSession(session);
       const timedOut = error.name === 'TimeoutError';
@@ -968,11 +978,6 @@
       }
       throw new ApiError(t('api.network'), 0, 'network');
     }
-    checkSession(session);
-    // Any answer means the server is reachable, even if it reports an error.
-    if (state.online !== true) setOnline(true);
-
-    const text = await response.text();
     checkSession(session);
     let data = null;
     if (text) {
@@ -1019,6 +1024,7 @@
     readFailed: 'backup.readFailed',
     notBackup: 'backup.notBackup',
     incomplete: 'backup.incomplete',
+    id_conflict: 'api.idConflict',
   };
 
   // Wrap a t() call so the status can be regenerated after a locale change.
@@ -1167,7 +1173,8 @@
       return;
     }
     if (session !== state.session) return;
-    databaseSnapshotCache = snapshot;
+    const { types, totalCount, totalSize } = snapshot;
+    databaseSnapshotCache = { types, totalCount, totalSize };
     drawDatabaseSummary(databaseSnapshotCache);
     drawDatabaseTypes();
     drawDeviceQuota();
@@ -1211,66 +1218,53 @@
     }
     checkSession(session);
     const snapshot = await databaseSnapshot();
-    const { journeys, memories, settings } = snapshot;
-    const mediaTotal = snapshot.types.find((x) => x.key === 'media').count;
-    let mediaDone = 0;
-    backupStatus(statusText('backup.exportingJourneys', { done: journeys.length, total: journeys.length }), 8);
-    const journeyRecords = journeys.map((x) => ({ ...x }));
-    backupStatus(statusText('backup.journeysExported', { n: journeyRecords.length }), 25);
-    const packed = [];
-    for (let i = 0; i < memories.length; i++) {
-      const m = memories[i];
-      const media = [];
-      for (const v of m.media || []) {
-        media.push({ ...v, url: undefined, blob: undefined, data: v.blob ? await blobToBase64(v.blob) : '' });
-        checkSession(session);
-        mediaDone++;
-        backupStatus(
-          statusText('backup.memoriesExporting', { i: i + 1, n: memories.length, done: mediaDone, total: mediaTotal }),
-          25 + (mediaTotal ? (55 * mediaDone) / mediaTotal : 55),
-        );
-      }
-      packed.push({ ...m, media });
-      if (!media.length) {
-        backupStatus(
-          statusText('backup.exportingMemories', { i: i + 1, n: memories.length }),
-          25 + (memories.length ? (55 * (i + 1)) / memories.length : 55),
-        );
-      }
-    }
-    backupStatus(statusText('backup.mediaExported', { n: mediaDone, s: settings.length }), 82);
-    const data = {
-      format: 'red-panda-backup',
-      schemaVersion: 1,
-      version: 1,
-      journeys: journeyRecords,
-      memories: packed,
-      settings: settings.map((x) => ({ ...x })),
-    };
-    backupStatus(statusText('backup.compressing'), 85);
-    const stream = new Blob([new TextEncoder().encode(JSON.stringify(data))]).stream().pipeThrough(new CompressionStream('gzip'));
-    const file = await new Response(stream).blob();
-    checkSession(session);
-    const summaryText = () => `${t('backup.exportSuccess')} · ${journeyRecords.length} ${t('backup.journeyUnit')} · ${packed.length} ${t('backup.memoryUnit')} · ${mediaDone} ${t('backup.mediaUnit')} · ${settings.length} ${t('backup.settingUnit')}`;
+    const journeyCount = snapshot.journeys.length;
+    const memoryCount = snapshot.memories.length;
+    const settingCount = snapshot.settings.length;
+    const mediaTotal = snapshot.types.find(row => row.key === 'media').count;
+    const check = () => checkSession(session);
+    const summaryText = () => `${t('backup.exportSuccess')} · ${journeyCount} ${t('backup.journeyUnit')} · ${memoryCount} ${t('backup.memoryUnit')} · ${mediaTotal} ${t('backup.mediaUnit')} · ${settingCount} ${t('backup.settingUnit')}`;
+    backupStatus(statusText('backup.exportingJourneys', { done: journeyCount, total: journeyCount }), 8);
+    const stream = compressedBackup(snapshot, check, (i, done) => {
+      check();
+      backupStatus(
+        statusText('backup.memoriesExporting', { i, n: memoryCount, done, total: mediaTotal }),
+        25 + (mediaTotal ? (55 * done) / mediaTotal : 55),
+      );
+      if (i === memoryCount && done === mediaTotal) backupStatus(statusText('backup.compressing'), 85);
+    });
     if (destination) {
-      const writer = await destination.createWritable();
-      if (session !== state.session) {
-        await writer.abort();
-        return;
+      let writer;
+      try {
+        writer = await destination.createWritable();
+        check();
+        if (typeof writer.getWriter === 'function') {
+          // Check the session once more before the file becomes visible.
+          await stream.pipeTo(writer, { preventClose: true, preventAbort: true });
+        } else {
+          const file = await new Response(stream).blob();
+          check();
+          await writer.write(file);
+        }
+        check();
+        await writer.close();
+      } catch (error) {
+        if (!stream.locked) await stream.cancel().catch(() => {});
+        try { await writer?.abort?.(); } catch { /* Preserve the original write error. */ }
+        throw error;
       }
-      await writer.write(file);
-      await writer.close();
-      checkSession(session);
+      check();
       backupStatus(() => `${summaryText()} · ${destination.name}`, 100, 'success');
     } else if (androidSave) {
-      backupStatus(statusText('backup.packagedChoose'), 92);
-      const savedName = await saveBackupViaAndroid(window.AndroidBackup, filename, file, (pct) => {
-        if (session !== state.session) return;
+      const savedName = await saveBackupViaAndroid(window.AndroidBackup, filename, stream, (pct) => {
+        check();
         backupStatus(statusText('backup.sendingToDevice', { percent: pct }), 92 + Math.round(pct * 0.06));
-      });
-      checkSession(session);
+      }, check);
+      check();
       backupStatus(() => `${summaryText()} · ${savedName}`, 100, 'success');
     } else {
+      const file = await new Response(stream).blob();
+      check();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(file);
       a.download = filename;
@@ -1306,7 +1300,7 @@
     }
     host.hidden = false;
     host.innerHTML = `
-      <div class="import-review-head"><strong>${esc(t('backup.reviewTitle'))}</strong><span>${esc(plan.file.name)}</span></div>
+      <div class="import-review-head"><strong>${esc(t('backup.reviewTitle'))}</strong><span>${esc(plan.filename)}</span></div>
       <p class="import-review-policy">${esc(t('backup.importConfirm'))}</p>
       <div class="import-review-subtitle">${esc(t('backup.reviewDetails'))}</div>
       <ul class="import-review-list">${importResults(plan).map((line) => `<li>${esc(line)}</li>`).join('')}</ul>
@@ -1321,81 +1315,74 @@
     const session = state.session;
     const owner = localDbName();
     backupStatus(statusText('backup.readingFile', { file: file.name }), 0);
-    let buf;
-    try {
-      buf = await file.arrayBuffer();
-    } catch {
-      throw backupError('readFailed');
-    }
-    checkSession(session);
-    const u = new Uint8Array(buf);
-    backupStatus(statusText('backup.decompressing'), 15);
-    if (u[0] === 0x1f && u[1] === 0x8b) {
-      try {
-        buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-      } catch {
-        throw backupError('invalidFile');
-      }
-    }
-    let rawData;
-    try {
-      rawData = JSON.parse(new TextDecoder().decode(buf));
-    } catch {
-      throw backupError('invalidFile');
-    }
-    const parsed = await parseBackupEnvelope(rawData);
+    const parsed = await parseBackupEnvelope(await readBackupFile(file));
     checkSession(session);
     if (!parsed.ok) {
+      if (parsed.errorCode === 'id_conflict') throw backupError('id_conflict');
       if (parsed.errorCode === 'unsupportedVersion') {
         throw localizedError('backup.unsupportedVersion', { version: parsed.version });
       }
       throw localizedError(`backup.${parsed.errorCode}`);
     }
-    const normalized = parsed.data;
-    normalized.settings = normalized.settings.filter((entry) => entry.id !== 'drafts');
-    backupStatus(statusText('backup.journeysRead', { n: normalized.journeys.length }), 25);
-    const memories = [];
-    let count = 0;
-    const total = normalized.memories.reduce((n, m) => n + (m.media || []).length, 0);
-    for (let i = 0; i < normalized.memories.length; i++) {
-      const m = normalized.memories[i];
-      const media = [];
-      backupStatus(
-        statusText('backup.readingMemories', { i: i + 1, n: normalized.memories.length }),
-        20 + (normalized.memories.length ? (15 * (i + 1)) / normalized.memories.length : 15),
-      );
-      for (const v of m.media || []) {
-        const bytes = base64ToUint8Array(v.data || '');
-        const { data: _data, url: _url, ...metadata } = v;
-        media.push({ ...metadata, blob: new Blob([bytes], { type: v.mime || 'application/octet-stream' }) });
-        count++;
-        backupStatus(statusText('backup.readingMedia', { done: count, total }), 35 + (total ? (35 * count) / total : 35));
-      }
-      memories.push({ ...m, media });
-    }
-    backupStatus(statusText('backup.mediaRead', { c: count, s: normalized.settings.length }), 75);
+    const { journeys, memories } = parsed.data;
+    const settings = parsed.data.settings.filter((entry) => entry.id !== 'drafts');
+    backupStatus(statusText('backup.journeysRead', { n: journeys.length }), 25);
     const [oldJourneys, oldMemories, oldSettings] = await Promise.all([
       storeAll('journeys'), storeAll('memories'), storeAll('settings'),
     ]);
     checkSession(session);
+    const keys = {
+      journeys: journeys.map(j => j.id),
+      memories: memories.map(m => m.id),
+      settings: settings.map(s => s.id),
+    };
+    const linked = memories.map(m => m.journeyId).filter(id => id != null);
+    checkBackupKeys(keys.journeys, oldJourneys.map(j => j.id), linked);
+    checkBackupKeys(keys.memories, oldMemories.map(m => m.id));
+    checkBackupKeys(keys.settings, oldSettings.map(s => s.id));
+
+    let count = 0;
+    const total = memories.reduce((n, m) => n + (m.media || []).length, 0);
+    for (let i = 0; i < memories.length; i++) {
+      const media = memories[i].media || [];
+      if (!Array.isArray(media)) throw backupError('invalidFile');
+      backupStatus(statusText('backup.readingMemories', { i: i + 1, n: memories.length }), 25 + 10 * (i + 1) / memories.length);
+      for (let j = 0; j < media.length; j++) {
+        // Replace the Base64 entry so the preview only retains decoded Blobs.
+        media[j] = decodeBackupMedia(media[j]);
+        count++;
+        backupStatus(statusText('backup.readingMedia', { done: count, total }), 35 + 35 * count / total);
+      }
+      memories[i].media = media;
+    }
+    backupStatus(statusText('backup.mediaRead', { c: count, s: settings.length }), 75);
+    const fingerprints = new WeakMap();
     const [journeyStats, memoryStats, settingStats] = await Promise.all([
-      compareBackupRecords(normalized.journeys, oldJourneys),
-      compareBackupRecords(memories, oldMemories, true),
-      compareBackupRecords(normalized.settings, oldSettings.filter((entry) => entry.id !== 'drafts')),
+      compareBackupRecords(journeys, oldJourneys),
+      compareBackupRecords(memories, oldMemories, true, fingerprints),
+      compareBackupRecords(settings, oldSettings.filter((entry) => entry.id !== 'drafts')),
     ]);
-    const oldMedia = oldMemories.flatMap((m) => m.media || []);
-    const newMedia = memories.flatMap((m) => m.media || []);
-    const mediaStats = await compareBackupRecords(newMedia, oldMedia);
     checkSession(session);
     backupStatus(statusText('backup.comparing'), 82);
-    return { session, owner, file, journeyStats, memoryStats, settingStats, mediaStats };
+    const oldMedia = mediaForComparison(oldMemories);
+    const newMedia = mediaForComparison(memories);
+    const { records: _media, ...mediaStats } = await compareBackupRecords(newMedia, oldMedia, false, fingerprints);
+    checkSession(session);
+    return { session, owner, filename: file.name, keys, linked, journeyStats, memoryStats, settingStats, mediaStats };
   }
 
   async function commitImport(plan) {
     checkSession(plan.session);
     if (!state.user || plan.owner !== localDbName()) throw new ApiError(t('api.sessionExpired'), 0, 'session_changed');
     backupStatus(statusText('backup.importing'), 85);
-    await transaction(['journeys', 'memories', 'settings'], 'readwrite', (tx) => {
+    await transaction(['journeys', 'memories', 'settings'], 'readwrite', async (tx) => {
+      await Promise.all(Object.entries(plan.keys).map(async ([name, keys]) => {
+        const linked = name === 'journeys' ? plan.linked : [];
+        if (keys.length || linked.length) {
+          checkBackupKeys(keys, await localRepository.recordKeys(tx.objectStore(name)), linked);
+        }
+      }));
+      checkSession(plan.session);
       for (const j of plan.journeyStats.records) tx.objectStore('journeys').put(j);
       for (const m of plan.memoryStats.records) tx.objectStore('memories').put(m);
       for (const s of plan.settingStats.records) {
@@ -1409,22 +1396,30 @@
     });
     checkSession(plan.session);
     if (plan.memoryStats.records.length) clearMediaObjectUrls();
-    renderImportReview(null);
+    if (pendingImport === plan) renderImportReview(null);
     await refreshDatabaseStats();
     checkSession(plan.session);
-    backupStatus(() => t('backup.mergeComplete', { results: importResults(plan).join('\n') }), 100, 'success');
+    const counts = {};
+    for (const name of ['journeyStats', 'memoryStats', 'settingStats', 'mediaStats']) {
+      const { records, ...stats } = plan[name];
+      counts[name] = stats;
+    }
+    backupStatus(() => t('backup.mergeComplete', { results: importResults(counts).join('\n') }), 100, 'success');
   }
   async function pingServer(server) {
-    let response;
+    let response, data;
     try {
-      response = await RedPandaConnection.fetchWithTimeout(fetch, `${server}/api/health`, {
+      data = await RedPandaConnection.fetchWithTimeout(fetch, `${server}/api/health`, {
         headers: { Accept: 'application/json' },
-      }, 8000);
-    } catch {
+      }, 8000, result => {
+        response = result;
+        return result.ok ? result.json() : null;
+      });
+    } catch (error) {
+      if (error.name === 'SyntaxError') throw new Error(t('api.pingNotServer'));
       throw new Error(t('api.pingUnreachable'));
     }
     if (!response.ok) throw new Error(t('api.pingHttp', { status: response.status }));
-    const data = await response.json().catch(() => null);
     if (!data || data.ok !== true) throw new Error(t('api.pingNotServer'));
     return data;
   }
@@ -1434,7 +1429,7 @@
   const connection = RedPandaConnection.createConnectionManager({
     getServer: () => state.server,
     onStatus: (alive) => { state.online = alive; },
-    onReconnect: async () => { await syncSession(); render(); },
+    onReconnect: syncSession,
   });
 
   function setOnline(online) {
@@ -1463,17 +1458,10 @@
   async function syncSession() {
     if (!state.server || !state.token) return;
     try {
-      const data = await api('/api/me', { timeout: 8000 });
-      setOnline(true);
-      state.user = await hydrateAccount(data.user);
-      cacheUser(state.user);
-      render();
-    } catch (error) {
-      // Offline or server error: keep the cached session and local data.
-      if (error.code === 'network' || error.code === 'timeout') {
-        setOnline(false);
-        scheduleReconnect();
-      }
+      await refreshAccountSettings({ renderPage: true });
+    } catch {
+      // api() handles connection failures and expiration. Keep local data
+      // available when the server cannot refresh the account.
     }
   }
 
@@ -5927,8 +5915,8 @@
         </main>
       </div>`;
 
-    Promise.all([api('/api/journeys'), api('/api/memories')])
-      .then(([{ journeys }, { memories, counts }]) => {
+    localRepository.memoryOverview()
+      .then(({ journeys, counts, thumbsByJourney }) => {
         if (!current()) return;
         state.journeys = journeys;
         const list = document.getElementById('memory-list');
@@ -5941,16 +5929,6 @@
               <p class="muted">${t('memories.emptySub')}</p>
             </div>`;
           return;
-        }
-        const thumbsByJourney = new Map();
-        for (const memory of memories) {
-          if (memory.journeyId == null) continue;
-          const key = String(memory.journeyId);
-          if (!thumbsByJourney.has(key)) thumbsByJourney.set(key, []);
-          const bucket = thumbsByJourney.get(key);
-          for (const media of memory.media || []) {
-            if (media.kind === 'image' && bucket.length < 3) bucket.push(media);
-          }
         }
         // 已经走过的行程排在前面，还在路上的行程放在后面。
         const now = Date.now();
@@ -6039,9 +6017,11 @@
     renderInlineConfirm();
 
     const page = document.getElementById('memory-detail');
-    return Promise.all([api(`/api/journeys/${id}`), api(`/api/memories?journeyId=${id}`)])
-      .then(([{ journey }, { memories }]) => {
+    return localRepository.readMemories(id)
+      .then(({ journey, memories }) => {
         if (!current() || !page.isConnected) return;
+        // Keep the actual key type for writes, even if the route used text.
+        state.memoryJourneyId = journey.id;
         page.innerHTML = `
           <p class="eyebrow">${esc(journeyRange(journey).depart ? fmtDay(journeyRange(journey).depart) : '')}</p>
           <h1 class="page-title">${esc(journey.name)}</h1>
@@ -6153,9 +6133,34 @@
     let memoryId = retry?.id;
     let savedNote = retry?.note ?? '';
     let failed = 0;
+    const pending = [];
+    async function flushMedia() {
+      if (!pending.length || !current() || !button.isConnected) return;
+      const batch = pending.splice(0);
+      try {
+        await localRepository.appendMedia(memoryId, batch.map(item => item.blob), journeyId);
+        saved.push(...batch.map(item => item.file));
+      } catch (error) {
+        // A failed transaction appended nothing. Fall back to individual
+        // writes so one bad file or a full disk doesn't lose the entire batch.
+        if (batch.length === 1 || error instanceof ApiError) {
+          failed += batch.length;
+          return;
+        }
+        for (const { file, blob } of batch) {
+          if (!current() || !button.isConnected) return;
+          try {
+            await localRepository.appendMedia(memoryId, [blob], journeyId);
+            saved.push(file);
+          } catch {
+            failed++;
+          }
+        }
+      }
+    }
     try {
       if (note && memoryId == null) {
-        const { memory } = await api('/api/memories', { method: 'POST', body: { journeyId, note } });
+        const { memory } = await api('/api/memories', { method: 'POST', expectedJourneyId: journeyId, body: { journeyId, note } });
         memoryId = memory.id;
         savedNote = note;
       }
@@ -6176,22 +6181,25 @@
           if (!(blob instanceof Blob) || !blob.size) throw new Error(t('api.memoryEmpty'));
           if (memoryId == null) {
             // Persist a media-only memory and its first attachment atomically.
-            const { memory } = await api('/api/memories', { method: 'POST', body: { journeyId, blob } });
+            const { memory } = await api('/api/memories', { method: 'POST', expectedJourneyId: journeyId, body: { journeyId, blob } });
             memoryId = memory.id;
+            saved.push(file);
           } else {
-            await api(`/api/memories/${memoryId}/media`, { method: 'POST', body: blob });
+            pending.push({ file, blob });
+            // Bound the number of compressed blobs retained before each commit.
+            if (pending.length === 10) await flushMedia();
           }
-          saved.push(file);
         } catch {
           if (!current() || !button.isConnected) return;
           failed++;
         }
       }
+      await flushMedia();
       if (!current() || !button.isConnected) return;
       if (memoryId != null && note !== savedNote && (note || saved.length)) {
         // Preserve attachment progress even if updating an edited note fails.
         memoryRetries.set(fileInput, { id: memoryId, note: savedNote, saved });
-        await api(`/api/memories/${memoryId}`, { method: 'PUT', body: { note } });
+        await api(`/api/memories/${memoryId}`, { method: 'PUT', expectedJourneyId: journeyId, body: { note } });
         if (!current() || !button.isConnected) return;
         savedNote = note;
       }
@@ -6217,8 +6225,7 @@
     if (journeyId == null || !button || button.disabled) return;
     setBusy(button, true, t('memories.generating'));
     try {
-      const [{ journey }, records] = await Promise.all([api(`/api/journeys/${journeyId}`), storeAll('memories')]);
-      const memories = records.filter((item) => item.journeyId != null && String(item.journeyId) === String(journey.id));
+      const { journey, memories } = await localRepository.readMemories(journeyId, { includeUrls: false });
       const media = memories.flatMap((item) => item.media || []);
       if (!current() || !(await ensureServer()) || !current() || !button.isConnected) return;
       const data = await api('/api/ai/memory-recap', {
@@ -6252,9 +6259,10 @@
 
   function deleteMemory(id) {
     const current = currentPage();
+    const journeyId = state.memoryJourneyId;
     showInlineConfirm(() => t('memories.deleteConfirm'), async () => {
       try {
-        await api(`/api/memories/${id}`, { method: 'DELETE' });
+        await api(`/api/memories/${id}`, { method: 'DELETE', expectedJourneyId: journeyId });
         if (!current()) return;
         toast(t('memories.deletedToast'));
         renderMemoryDetail(state.memoryJourneyId);
@@ -6621,19 +6629,46 @@
     }).catch(() => {});
   }
 
-  async function refreshAccountSettings({ notify = false } = {}) {
+  // Reconnecting can render the account page, which also requests a refresh.
+  // Keep the same request through hydration and rendering, scoped to its login.
+  let accountRefresh = null;
+  async function refreshAccountSettings({ notify = false, renderPage = false } = {}) {
     if (!state.token || !state.server) throw new Error(t('api.noServer'));
-    const session = state.session;
-    const { user: serverUser } = await api('/api/me');
+    if (accountRefresh?.session === state.session) {
+      if (notify) accountRefresh.notify = true;
+      if (renderPage) accountRefresh.renderPage = true;
+      return accountRefresh.promise;
+    }
+    const refresh = { session: state.session, notify, renderPage };
+    accountRefresh = refresh;
+    try {
+      refresh.promise = loadAccountSettings(refresh);
+      return await refresh.promise;
+    } finally {
+      if (accountRefresh === refresh) accountRefresh = null;
+    }
+  }
+
+  async function loadAccountSettings(refresh) {
+    const { user: serverUser } = await api('/api/me', { timeout: refresh.renderPage ? 8000 : 30000 });
+    checkSession(refresh.session);
     const previous = state.user || {};
-    const user = await hydrateAccount(serverUser);
-    const changed = session !== state.session || ['email', 'pendingEmail', 'pendingEmailExpiresAt', 'pendingResetExpiresAt', 'displayName'].some((key) => (previous[key] || null) !== (user[key] || null));
+    // hydrateAccount switches owners before its first database read. Join
+    // foreground refreshes for that owner while the read is still pending.
+    const profile = hydrateAccount(serverUser);
+    const switched = refresh.session !== state.session;
+    refresh.session = state.session;
+    const user = await profile;
+    checkSession(refresh.session);
+    const changed = switched || ['email', 'pendingEmail', 'pendingEmailExpiresAt', 'pendingResetExpiresAt', 'displayName'].some((key) => (previous[key] || null) !== (user[key] || null));
     state.user = user;
     cacheUser(user);
     const route = parseRoute();
-    if (session !== state.session) render();
+    const picker = route.name === 'settings' && route.section === 'origin' && document.getElementById('origin-picker');
+    const selecting = picker && !picker.hidden && picker._session === state.session;
+    if (switched || (refresh.renderPage && !selecting)) render();
     else if (changed && route.name === 'settings' && route.section === 'account-security') renderSettings({ refreshProfile: false });
-    if (notify) toast(changed ? t('account.updated') : t('account.upToDate'));
+    if (refresh.notify) toast(changed ? t('account.updated') : t('account.upToDate'));
     return changed;
   }
 
@@ -7784,6 +7819,7 @@
     };
 
     const picker = document.getElementById('origin-picker');
+    if (picker) picker._session = session;
     const pickerBody = document.getElementById('origin-picker-body');
     const poisEl = document.getElementById('origin-picker-pois');
     const mapEl = document.getElementById('origin-picker-map');
@@ -8051,10 +8087,11 @@
     async function fetchNearby(lat, lng) {
       if (!settingsActive() || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
       const seq = ++nearbySeq;
+      const point = { lat, lng, provider: currentMapProvider() };
       try {
         const [nearbyRes, reverseRes] = await Promise.allSettled([
-          api('/api/me/usual-origin/nearby', { method: 'POST', body: { lat, lng, provider: currentMapProvider() } }),
-          api('/api/me/usual-origin/reverse', { method: 'POST', body: { lat, lng, provider: currentMapProvider() } }),
+          api('/api/me/usual-origin/nearby', { method: 'POST', body: point }),
+          api('/api/me/usual-origin/reverse', { method: 'POST', body: { ...point, includePois: false } }),
         ]);
         if (!settingsActive() || seq !== nearbySeq) return;
         if (nearbyRes.status === 'rejected' && reverseRes.status === 'rejected') {
@@ -8079,6 +8116,9 @@
         renderPois(list, selectedPoi?.id || '__center__');
       } catch (err) {
         if (!settingsActive() || seq !== nearbySeq) return;
+        selectedPoi = null;
+        nearbyPois = [];
+        confirmBtn.disabled = true;
         if (poisEl) poisEl.innerHTML = `<p class="form-error">${esc(err?.localized ? err.message : t('settings.originNearbyFailed'))}</p>`;
       }
     }
@@ -8181,6 +8221,7 @@
     }
     let lastPickerActionAt = 0;
     const handlePickerAction = (e) => {
+      if (!settingsActive() || picker.hidden || !picker.contains(e.target)) return false;
       const actionBtn = e.target.closest('#origin-picker-back, #origin-picker-locate, #origin-picker-layer, #origin-picker-confirm');
       if (!actionBtn) return false;
       e.preventDefault(); e.stopPropagation();
@@ -8629,7 +8670,7 @@
         renderJourneys();
         break;
       case 'retry-memories':
-        if (state.memoryJourneyId) renderMemoryDetail(state.memoryJourneyId);
+        if (state.memoryJourneyId != null) renderMemoryDetail(state.memoryJourneyId);
         else renderMemories();
         break;
       case 'retry-detail':
@@ -8781,6 +8822,7 @@
     const file = event.target.files[0];
     event.target.value = '';
     if (!/\.(rpd|json)$/i.test(file.name)) {
+      renderImportReview(null);
       backupStatus(invalidExtensionMessage, null, 'error');
       toast(invalidExtensionMessage(), 'error');
       return;
@@ -8807,6 +8849,7 @@
 
   // Android calls this when the system picker returns a file with a wrong suffix.
   window.__redPandaInvalidImportFile = () => {
+    renderImportReview(null);
     backupStatus(invalidExtensionMessage, null, 'error');
     toast(invalidExtensionMessage(), 'error');
   };
@@ -9069,16 +9112,7 @@
     // Coming back to the foreground is a good moment to check the server:
     // the network may have changed while the app was in the background.
     if (state.online !== true) {
-      connection.retry().then(async (alive) => {
-        if (!alive) {
-          setOnline(false);
-          scheduleReconnect();
-          return;
-        }
-        setOnline(true);
-        await syncSession();
-        render();
-      });
+      connection.retry();
       return;
     }
     if (!state.token) return;
@@ -9150,13 +9184,7 @@
     // features on top once it answers.
     if (state.server) {
       connection.start();
-      const alive = await connection.probe(4000);
-      setOnline(alive);
-      if (alive) {
-        await syncSession();
-      } else {
-        scheduleReconnect();
-      }
+      await connection.retry();
     }
   }
 

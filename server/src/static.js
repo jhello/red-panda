@@ -40,6 +40,34 @@ export function safeJoin(baseDir, relativePath) {
   return resolved;
 }
 
+// HTTP also accepts the two legacy date forms. Date.parse alone would
+// treat bare years or ISO dates as valid validators and return a false 304.
+function httpDate(value) {
+  const old = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d\d)-(\w{3})-(\d\d) (\d\d:\d\d:\d\d) GMT$/.exec(value);
+  const ascii = /^(\w{3}) (\w{3}) ([ \d]\d) (\d\d:\d\d:\d\d) (\d{4})$/.exec(value);
+  if (old) {
+    const limit = new Date().getUTCFullYear() + 50;
+    const year = limit - ((limit - Number(old[4])) % 100);
+    value = `${old[1].slice(0, 3)}, ${old[2]} ${old[3]} ${year} ${old[5]} GMT`;
+  } else if (ascii) {
+    value = `${ascii[1]}, ${ascii[3].replace(' ', '0')} ${ascii[2]} ${ascii[5]} ${ascii[4]} GMT`;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toUTCString() === value ? ms : NaN;
+}
+
+function notModified(req, tag, modified) {
+  const candidates = req.headers['if-none-match'];
+  if (candidates !== undefined) {
+    // GET and HEAD use weak comparison. An ETag takes priority over the
+    // second-resolution date, including when both headers are present.
+    return candidates.trim() === '*' ||
+      candidates.split(',').some((value) => value.trim().replace(/^W\//, '') === tag);
+  }
+  const since = req.headers['if-modified-since'];
+  return since && Math.floor(modified / 1000) * 1000 <= httpDate(since);
+}
+
 export function serveFile(req, res, filePath) {
   let stat;
   try {
@@ -52,7 +80,6 @@ export function serveFile(req, res, filePath) {
   const isServiceWorker = path.basename(filePath) === 'sw.js';
   const headers = {
     'Content-Type': MIME[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
-    'Content-Length': stat.size,
     'Cache-Control': isServiceWorker ? 'no-cache, no-store, must-revalidate' : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -60,8 +87,20 @@ export function serveFile(req, res, filePath) {
   };
   if (isServiceWorker) {
     headers['Service-Worker-Allowed'] = '/app/';
+  } else {
+    // Revalidate without reading large images. ctime also changes when a
+    // deployment replaces a file while preserving its size and mtime.
+    const tag = `"${stat.size}-${stat.mtimeMs}-${stat.ctimeMs}"`;
+    headers.ETag = 'W/' + tag;
+    headers['Last-Modified'] = stat.mtime.toUTCString();
+    if (notModified(req, tag, stat.mtimeMs)) {
+      res.writeHead(304, headers);
+      res.end();
+      return true;
+    }
   }
 
+  headers['Content-Length'] = stat.size;
   res.writeHead(200, headers);
   if (req.method === 'HEAD') {
     res.end();

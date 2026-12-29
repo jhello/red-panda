@@ -64,6 +64,40 @@ test('旧 WebView 没有 AbortSignal.timeout 时仍能连接，超时会中断�
   assert.equal(active.size, 0);
 });
 
+test('旧 WebView 收到健康检查响应头后继续计时，正文中断后能再次探测', async () => {
+  let deadline;
+  const legacy = loadModule({
+    AbortSignal: {},
+    setTimeout(fn) { deadline = fn; return fn; },
+    clearTimeout(fn) { assert.equal(fn, deadline); deadline = null; },
+  });
+  let reading;
+  const started = new Promise(resolve => { reading = resolve; });
+  let slow = true;
+  const manager = legacy.createConnectionManager({
+    getServer: () => 'http://server.test',
+    fetch: async (_url, { signal }) => {
+      if (!slow) return jsonResponse({ ok: true });
+      return {
+        ok: true,
+        json: () => new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')));
+          reading();
+        }),
+      };
+    },
+  });
+  const probe = manager.probe();
+  await started;
+  assert.equal(typeof deadline, 'function');
+  deadline();
+  assert.equal(await probe, false);
+  assert.equal(deadline, null);
+  slow = false;
+  assert.equal(await manager.probe(), true);
+  assert.equal(deadline, null);
+});
+
 test('探测服务器：健康检查通过才算在线', async () => {
   const calls = [];
   const manager = createConnectionManager({
@@ -217,15 +251,114 @@ test('重新连接失败时保持离线', async () => {
   assert.equal(manager.online, false);
 });
 
-test('退避延迟在上限内翻倍', async () => {
+test('定时重连、前台重试和会话恢复期间的重试共用一次探测和一次恢复', async () => {
+  let scheduled;
+  const { createConnectionManager } = loadModule({
+    setTimeout(fn) { scheduled = fn; return fn; },
+  });
+  let probes = 0;
+  let reconnects = 0;
+  let startSync;
+  let finishSync;
+  const started = new Promise(resolve => { startSync = resolve; });
+  const synchronized = new Promise(resolve => { finishSync = resolve; });
   const manager = createConnectionManager({
     getServer: () => 'http://server.test',
-    fetch: async () => jsonResponse({ ok: false }, false),
+    fetch: async () => {
+      probes++;
+      return jsonResponse({ ok: true });
+    },
+    onReconnect: async () => {
+      reconnects++;
+      startSync();
+      await synchronized;
+    },
+  });
+  manager.setStatus(false);
+  manager.schedule();
+  const background = scheduled();
+  const foreground = manager.retry();
+  await started;
+  const duringSync = manager.retry();
+  finishSync();
+  assert.deepEqual(await Promise.all([background, foreground, duringSync]), [true, true, true]);
+  assert.equal(probes, 1);
+  assert.equal(reconnects, 1);
+  assert.equal(manager.online, true);
+  assert.equal(await manager.retry(), true);
+  assert.equal(reconnects, 1, '已经在线时不重复恢复会话');
+});
+
+test('会话恢复中再次断网，已触发的定时器不能吞掉下一轮重试', async () => {
+  let timer;
+  const { createConnectionManager } = loadModule({
+    setTimeout(fn, ms) {
+      assert.equal(timer, undefined);
+      assert.equal(ms, MIN_DELAY_MS);
+      timer = fn;
+      return fn;
+    },
+    clearTimeout() { timer = undefined; },
+  });
+  const fire = () => {
+    const fn = timer;
+    timer = undefined;
+    return fn();
+  };
+  let syncs = 0;
+  let joined;
+  const manager = createConnectionManager({
+    getServer: () => 'http://server.test',
+    fetch: async () => jsonResponse({ ok: true }),
+    onReconnect: () => {
+      if (++syncs !== 1) return;
+      manager.setStatus(false);
+      manager.schedule();
+      joined = fire();
+    },
+  });
+  manager.setStatus(false);
+  assert.equal(await manager.retry(), false);
+  assert.equal(await joined, false);
+  assert.equal(manager.online, false);
+  assert.equal(typeof timer, 'function');
+  assert.equal(await fire(), true);
+  assert.equal(syncs, 2);
+  assert.equal(manager.online, true);
+  assert.equal(timer, undefined);
+});
+
+test('退避延迟在上限内翻倍，前台恢复后取消旧定时器并重置延迟', async () => {
+  let timer;
+  let alive = false;
+  const { createConnectionManager } = loadModule({
+    setTimeout(fn, ms) {
+      assert.equal(timer, undefined, '只允许一个重试定时器');
+      timer = { fn, ms };
+      return timer;
+    },
+    clearTimeout(handle) {
+      assert.equal(handle, timer);
+      timer = undefined;
+    },
+  });
+  const manager = createConnectionManager({
+    getServer: () => 'http://server.test',
+    fetch: async () => jsonResponse({ ok: alive }, alive),
   });
   manager.setStatus(false);
   assert.equal(manager.delay, MIN_DELAY_MS);
-  // 触发一次失败的重连，退避应当翻倍但不超过上限。
   manager.schedule();
   assert.equal(manager.delay, MIN_DELAY_MS);
   assert.ok(MAX_DELAY_MS > MIN_DELAY_MS);
+  for (const ms of [MIN_DELAY_MS, MIN_DELAY_MS * 2, MIN_DELAY_MS * 4, MAX_DELAY_MS, MAX_DELAY_MS]) {
+    assert.equal(timer.ms, ms);
+    const { fn } = timer;
+    timer = undefined;
+    assert.equal(await fn(), false);
+  }
+  alive = true;
+  assert.equal(await manager.retry(), true);
+  assert.equal(manager.delay, MIN_DELAY_MS);
+  assert.equal(timer, undefined);
 });

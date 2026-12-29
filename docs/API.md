@@ -262,6 +262,8 @@ IndexedDB，由客户端本地读写。
 - `nearby` / `reverse` 需要 `{ "lat": 31.18, "lng": 121.43 }`；
 - `search` 需要 `{ "keyword": "上海体育场" }`，可附坐标按距离优先排序。
 
+`reverse` 的可选布尔参数 `includePois` 默认为 `true`。省略或传 `true` 时，响应包含附近地点。选点页已并发请求 `nearby`，因此向 `reverse` 传 `"includePois": false`。此时高德和 Google 均保留 `address`、`component`，并返回 `pois: []`。Google 会跳过额外的附近搜索。
+
 高德使用 Web 服务 API，Google 使用 Places API (New) 与 Geocoding API；对应 Key 放在项目根目录的 `amap_api_key.txt` / `google_maps_api_key.txt`，也可用环境变量覆盖。
 
 ### `GET /api/map/config`

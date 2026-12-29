@@ -258,6 +258,7 @@
     // The owner is captured before the first await. Only await IndexedDB
     // requests inside work. In particular, encode files before opening a tx.
     async function transaction(stores, mode, work) {
+      if (!getUser()) throw new ApiError(t('api.sessionExpired'), 401, 'unauthorized');
       const session = getSession?.();
       const db = await localDb();
       const checkOwner = () => {
@@ -284,6 +285,15 @@
       return result;
     }
 
+    // Recheck import keys inside the commit transaction without loading blobs.
+    function recordKeys(store) {
+      return requestResult(store.getAllKeys());
+    }
+
+    function idConflict() {
+      return new ApiError(t('api.idConflict'), 409, 'id_conflict');
+    }
+
     // A path segment loses its key type. Preserve "007" and reject ambiguous
     // imports instead of choosing arbitrarily between the keys 7 and "7".
     async function findRecord(store, id) {
@@ -294,8 +304,19 @@
         queries.push(requestResult(store.get(number)));
       }
       const [textRecord, numberRecord] = await Promise.all(queries);
-      if (textRecord && numberRecord) throw new ApiError(t('api.idConflict'), 409, 'id_conflict');
+      if (textRecord && numberRecord) throw idConflict();
       return textRecord || numberRecord;
+    }
+
+    // IndexedDB accepts both 7 and "7", but their route is identical.
+    // Reserve a free numeric ID in the write transaction without reading blobs.
+    async function addGeneratedRecord(store, record) {
+      for (;;) {
+        const keys = await Promise.all([record.id, String(record.id)].map(key => requestResult(store.getKey(key))));
+        if (keys.every(key => key === undefined)) break;
+        record.id++;
+      }
+      store.add(record);
     }
 
     async function activeJourney(tx, id) {
@@ -309,14 +330,21 @@
     }
 
     async function storePut(name, value) {
-      return transaction(name, 'readwrite', (tx) => {
-        tx.objectStore(name).put(value);
+      return transaction(name, 'readwrite', async (tx) => {
+        const store = tx.objectStore(name);
+        if (name === 'journeys' || name === 'memories') {
+          const previous = await findRecord(store, value.id);
+          if (previous && previous.id !== value.id) throw idConflict();
+        }
+        store.put(value);
       });
     }
 
     async function storeDelete(name, id) {
-      return transaction(name, 'readwrite', (tx) => {
-        tx.objectStore(name).delete(id);
+      return transaction(name, 'readwrite', async (tx) => {
+        const store = tx.objectStore(name);
+        const row = name === 'journeys' || name === 'memories' ? await findRecord(store, id) : null;
+        store.delete(row?.id ?? id);
       });
     }
 
@@ -434,6 +462,22 @@
       });
     }
 
+    async function journeyRows(store) {
+      const rows = await requestResult(store.getAll());
+      // Check before filtering. A trashed journey with the same textual ID
+      // would otherwise contribute its photos to the surviving journey.
+      if (new Set(rows.map(row => String(row.id))).size !== rows.length) throw idConflict();
+      return rows;
+    }
+
+    async function readJourneys(tx, includeDeleted = false, onlyDeleted = false) {
+      const store = tx.objectStore('journeys');
+      const rows = await journeyRows(store);
+      const journeys = !includeDeleted && !onlyDeleted && !rows.length ? seedJourneys(store)
+        : rows.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted || !j.deleted_at));
+      return journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
+    }
+
     async function deleteJourney(id, force) {
       const release = [];
       const result = await transaction(force ? ['journeys', 'memories'] : 'journeys', 'readwrite', async (tx) => {
@@ -477,6 +521,100 @@
       };
     }
 
+    // The list needs counts and at most three photos per visible journey.
+    // Build URLs only after the transaction commits and its owner is rechecked.
+    async function memoryOverview() {
+      const [journeys, rows] = await transaction(['journeys', 'memories'], 'readwrite', (tx) => Promise.all([
+        readJourneys(tx),
+        requestResult(tx.objectStore('memories').getAll()),
+      ]));
+      const counts = Object.create(null);
+      const thumbsByJourney = new Map(journeys.map((journey) => [String(journey.id), []]));
+      for (const memory of rows) {
+        if (memory.journeyId == null) continue;
+        const key = String(memory.journeyId);
+        const thumbs = thumbsByJourney.get(key);
+        if (!thumbs) continue;
+        counts[key] = (counts[key] || 0) + 1;
+        const media = memory.media || [];
+        for (let index = 0; index < media.length && thumbs.length < 3; index++) {
+          if (media[index].kind === 'image') {
+            thumbs.push({ url: mediaObjectUrl(media[index], memory.id, index) });
+          }
+        }
+      }
+      return { journeys, counts, thumbsByJourney };
+    }
+
+    // The legacy route also returns counts across all active journeys.
+    // Detail and recap need only the selected journey, resolved by primary key.
+    async function readMemories(journeyId, { includeCounts = false, includeUrls = true } = {}) {
+      const { journey, journeys, rows } = await transaction(['journeys', 'memories'], 'readonly', async (tx) => {
+        const journey = journeyId == null ? null : await activeJourney(tx, journeyId);
+        const journeys = includeCounts || !journey ? await journeyRows(tx.objectStore('journeys')) : [];
+        const rows = await requestResult(tx.objectStore('memories').getAll());
+        return { journey, journeys, rows };
+      });
+      const deleted = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
+      const counts = Object.create(null);
+      const selected = journey ? String(journey.id) : null;
+      const memories = [];
+      for (const memory of rows) {
+        const key = memory.journeyId == null ? null : String(memory.journeyId);
+        if (deleted.has(key)) continue;
+        if (includeCounts && key !== null) counts[key] = (counts[key] || 0) + 1;
+        if (selected !== null && key !== selected) continue;
+        memories.push(includeUrls ? {
+          ...memory,
+          media: (memory.media || []).map((item, index) => ({ ...item, url: mediaObjectUrl(item, memory.id, index) })),
+        } : memory);
+      }
+      return { journey, memories, counts };
+    }
+
+    // Another tab can import a replacement while a file is being compressed
+    // or a confirmation is open. Resolve the live association in the write tx.
+    async function memoryJourney(tx, journeyId, expectedJourneyId) {
+      const journey = journeyId == null ? null : await activeJourney(tx, journeyId);
+      if (expectedJourneyId !== undefined && journey?.id !== expectedJourneyId) {
+        throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
+      }
+      return journey;
+    }
+
+    function changeMemory(id, { blobs, note, remove = false }, expectedJourneyId) {
+      return transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
+        const store = tx.objectStore('memories');
+        const record = await findRecord(store, id);
+        if (!record) throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
+        await memoryJourney(tx, record.journeyId, expectedJourneyId);
+        if (remove) {
+          store.delete(record.id);
+          return record;
+        }
+        if (blobs !== undefined) {
+          if (!Array.isArray(blobs) || !blobs.length) throw new ApiError(t('api.memoryEmpty'), 400, 'validation_error');
+          const media = record.media || [];
+          const ids = new Set(media.map(item => String(item.id)));
+          for (const blob of blobs) {
+            const item = mediaRecord(blob);
+            // A batch can generate multiple IDs within the same millisecond.
+            while (ids.has(String(item.id))) item.id++;
+            ids.add(String(item.id));
+            media.push(item);
+          }
+          record.media = media;
+        } else {
+          if (typeof note !== 'string' || (!note.trim() && !record.media?.length)) {
+            throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
+          }
+          record.note = note.trim();
+        }
+        store.put(record);
+        return record;
+      });
+    }
+
     /** Local paths never fall through to the remote API. */
     async function localDataApi(apiPath, options = {}) {
       const method = options.method || 'GET';
@@ -487,19 +625,13 @@
       if (p === '/api/journeys' && method === 'GET') {
         const includeDeleted = url.searchParams.get('deleted') === '1';
         const onlyDeleted = url.searchParams.get('deletedOnly') === '1';
-        const seed = !includeDeleted && !onlyDeleted;
-        let journeys = await transaction('journeys', seed ? 'readwrite' : 'readonly', async (tx) => {
-          const store = tx.objectStore('journeys');
-          const existing = await requestResult(store.getAll());
-          return seed && !existing.length ? seedJourneys(store) : existing;
-        });
-        journeys = journeys.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted || !j.deleted_at));
-        journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
+        const mode = includeDeleted || onlyDeleted ? 'readonly' : 'readwrite';
+        const journeys = await transaction('journeys', mode, (tx) => readJourneys(tx, includeDeleted, onlyDeleted));
         return { journeys };
       }
       if (p === '/api/journeys' && method === 'POST') {
         const journey = buildLocalJourney(body);
-        await transaction('journeys', 'readwrite', (tx) => tx.objectStore('journeys').add(journey));
+        await transaction('journeys', 'readwrite', (tx) => addGeneratedRecord(tx.objectStore('journeys'), journey));
         return { journey };
       }
 
@@ -528,25 +660,7 @@
 
       if (p === '/api/memories' && method === 'GET') {
         const journeyId = url.searchParams.get('journeyId');
-        const { journeys, all } = await transaction(['journeys', 'memories'], 'readonly', async (tx) => {
-          if (journeyId !== null) await activeJourney(tx, journeyId);
-          const journeys = await requestResult(tx.objectStore('journeys').getAll());
-          const all = await requestResult(tx.objectStore('memories').getAll());
-          return { journeys, all };
-        });
-        const deleted = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
-        const counts = Object.create(null);
-        const memories = [];
-        for (const memory of all) {
-          const key = memory.journeyId == null ? null : String(memory.journeyId);
-          if (deleted.has(key)) continue;
-          if (key !== null) counts[key] = (counts[key] || 0) + 1;
-          if (journeyId !== null && key !== journeyId) continue;
-          memories.push({
-            ...memory,
-            media: (memory.media || []).map((item, index) => ({ ...item, url: mediaObjectUrl(item, memory.id, index) })),
-          });
-        }
+        const { memories, counts } = await readMemories(journeyId, { includeCounts: true });
         return { memories, counts };
       }
       if (p === '/api/memories' && method === 'POST') {
@@ -554,36 +668,17 @@
         const media = body.blob === undefined ? [] : [mediaRecord(body.blob)];
         if (!note && !media.length) throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
         return transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
-          const journey = body.journeyId == null ? null : await activeJourney(tx, body.journeyId);
+          const journey = await memoryJourney(tx, body.journeyId, options.expectedJourneyId);
           const memory = { id: makeId(), journeyId: journey?.id ?? null, note, createdAt: new Date().toISOString(), media };
-          tx.objectStore('memories').add(memory);
+          await addGeneratedRecord(tx.objectStore('memories'), memory);
           return { memory };
         });
       }
 
       match = /^\/api\/memories\/([^/]+)(\/media)?$/.exec(p);
       if (match && (match[2] ? method === 'POST' : method === 'DELETE' || method === 'PUT')) {
-        const memory = await transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
-          const store = tx.objectStore('memories');
-          const record = await findRecord(store, match[1]);
-          if (!record) throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
-          if (record.journeyId != null) await activeJourney(tx, record.journeyId);
-          if (method === 'DELETE') {
-            store.delete(record.id);
-            return record;
-          }
-          if (method === 'PUT') {
-            const note = typeof body.note === 'string' ? body.note.trim() : null;
-            if (note === null || (!note && !record.media?.length)) {
-              throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
-            }
-            record.note = note;
-          } else {
-            record.media.push(mediaRecord(body));
-          }
-          store.put(record);
-          return record;
-        });
+        const memory = await changeMemory(match[1], method === 'POST' ? { blobs: [body] }
+          : method === 'PUT' ? { note: body.note } : { remove: true }, options.expectedJourneyId);
         if (method === 'PUT') return { memory };
         if (method === 'POST') {
           const index = memory.media.length - 1;
@@ -636,10 +731,15 @@
     return {
       localDbName,
       localDb,
+      findRecord,
+      recordKeys,
       storeAll,
       storePut,
       storeDelete,
       transaction,
+      memoryOverview,
+      readMemories,
+      appendMedia: (id, blobs, expectedJourneyId) => changeMemory(id, { blobs }, expectedJourneyId),
       readDrafts,
       updateDraft,
       clearMediaObjectUrls,

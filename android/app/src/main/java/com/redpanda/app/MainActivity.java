@@ -38,12 +38,8 @@ import android.webkit.WebChromeClient.FileChooserParams;
 
 import org.json.JSONObject;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Thin native shell around the shared web client in assets/www.
@@ -71,12 +67,8 @@ public class MainActivity extends Activity {
     private String geolocationOrigin;
     private ValueCallback<Uri[]> fileChooserCallback;
     private volatile boolean backupChooserLaunched;
-    private volatile String pendingBackupBase64;
-    private volatile File pendingBackupTempFile;
-    private volatile String pendingBackupFilename;
-    private volatile FileOutputStream stagedBackupStream;
-    private final AtomicBoolean backupBusy = new AtomicBoolean(false);
-    private volatile boolean backupPickerLaunched = false;
+    private final BackupBridge backupBridge = new BackupBridge();
+    private volatile int documentVersion;
     private static final int FILE_CHOOSER_REQUEST_CODE = 7102;
     private static final int BACKUP_SAVE_REQUEST_CODE = 7103;
 
@@ -178,7 +170,7 @@ public class MainActivity extends Activity {
                 }, GEOLOCATION_REQUEST_CODE);
             }
         });
-        webView.addJavascriptInterface(new BackupBridge(), "AndroidBackup");
+        webView.addJavascriptInterface(backupBridge, "AndroidBackup");
         webView.addJavascriptInterface(new ClipboardBridge(), "AndroidClipboard");
         webView.addJavascriptInterface(new ThemeBridge(), "AndroidTheme");
         webView.addJavascriptInterface(new BarsBridge(), "AndroidBars");
@@ -198,6 +190,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                backupBridge.onPageStarted();
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 // The first insets callback may arrive before the page defines
                 // __redPandaInsets, so repeat it once the document is ready.
@@ -213,109 +210,146 @@ public class MainActivity extends Activity {
         webView.loadUrl(START_URL);
     }
 
-    /** Clear staged backup state without releasing the one-backup-at-a-time lock. */
-    private synchronized void clearStagedBackup() {
-        if (stagedBackupStream != null) {
-            try { stagedBackupStream.close(); } catch (Exception ignored) {}
-            stagedBackupStream = null;
-        }
-        if (pendingBackupTempFile != null) {
-            //noinspection ResultOfMethodCallIgnored
-            pendingBackupTempFile.delete();
-            pendingBackupTempFile = null;
-        }
-        pendingBackupFilename = null;
-        pendingBackupBase64 = null;
-    }
-
-    /** Clear state and allow the next backup to start. */
-    private void cleanupStagedBackup() {
-        clearStagedBackup();
-        backupPickerLaunched = false;
-        backupBusy.set(false);
-    }
-
+    // JS interface calls run on WebView's bridge thread. Picker results and
+    // destruction run on the main thread. All staging state uses the same lock.
     private class BackupBridge {
+        private boolean busy;
+        private boolean pickerOpen;
+        private boolean destroyed;
+        private int owner;
+        private String legacy;
+        private String filename;
+        private File staged;
+        private FileOutputStream stream;
+
+        synchronized void onPageStarted() {
+            documentVersion++;
+            // The old JS cannot finish an open stream after a document reload.
+            // A picker or a worker already owns its own completion path.
+            if (stream != null) release();
+        }
+
+        private void release() {
+            if (stream != null) {
+                try { stream.close(); } catch (Exception ignored) {}
+                stream = null;
+            }
+            if (staged != null) {
+                staged.delete();
+                staged = null;
+            }
+            legacy = null;
+            filename = null;
+            pickerOpen = false;
+            busy = false;
+        }
+
         @JavascriptInterface
-        public void saveBackup(String filename, String base64) {
-            if (!backupBusy.compareAndSet(false, true)) {
+        public synchronized void saveBackup(String name, String base64) {
+            if (destroyed) return;
+            if (busy) {
                 runOnUiThread(() -> reportBackupSave(false, "busy"));
                 return;
             }
-            runOnUiThread(() -> {
-                if (backupPickerLaunched) {
-                    reportBackupSave(false, "busy");
-                    backupBusy.set(false);
-                    return;
-                }
-                backupPickerLaunched = true;
-                clearStagedBackup();
-                pendingBackupBase64 = base64;
-                launchBackupPicker(filename);
-            });
+            owner = documentVersion;
+            busy = true;
+            legacy = base64;
+            filename = name;
+            runOnUiThread(this::openPicker);
         }
 
-        /** Start a chunked backup stream into app cache to avoid huge IPC strings. */
+        // A false return is the error notification for synchronous calls. An
+        // additional delayed JS callback could otherwise reject the next save.
         @JavascriptInterface
-        public boolean beginBackup(String filename) {
-            if (!backupBusy.compareAndSet(false, true)) return false;
+        public synchronized boolean beginBackup(String name) {
+            if (busy || destroyed) return false;
+            owner = documentVersion;
+            busy = true;
+            filename = name;
             try {
-                clearStagedBackup();
-                backupPickerLaunched = false;
-                pendingBackupFilename = filename;
-                pendingBackupTempFile = File.createTempFile("red-panda-backup-", ".rpd", getCacheDir());
-                stagedBackupStream = new FileOutputStream(pendingBackupTempFile);
+                staged = File.createTempFile("red-panda-backup-", ".rpd", getCacheDir());
+                stream = new FileOutputStream(staged);
                 return true;
             } catch (Exception error) {
-                cleanupStagedBackup();
-                runOnUiThread(() -> reportBackupSave(false, "streamStartFailed"));
+                release();
                 return false;
             }
         }
 
         @JavascriptInterface
-        public synchronized boolean appendBackupChunk(String base64Chunk) {
+        public synchronized boolean appendBackupChunk(String chunk) {
+            if (stream == null) return false;
             try {
-                if (stagedBackupStream == null || base64Chunk == null) return false;
-                byte[] decoded = Base64.decode(base64Chunk, Base64.DEFAULT);
-                stagedBackupStream.write(decoded);
+                stream.write(Base64.decode(chunk, Base64.DEFAULT));
                 return true;
             } catch (Exception error) {
-                cleanupStagedBackup();
-                runOnUiThread(() -> reportBackupSave(false, "chunkWriteFailed"));
+                release();
                 return false;
             }
         }
 
         @JavascriptInterface
         public synchronized void finishBackup() {
-            if (!backupBusy.get() || backupPickerLaunched) return;
+            if (stream == null) return;
             try {
-                if (stagedBackupStream != null) {
-                    stagedBackupStream.flush();
-                    stagedBackupStream.close();
-                    stagedBackupStream = null;
-                }
-                if (pendingBackupTempFile == null || !pendingBackupTempFile.exists()) {
-                    runOnUiThread(() -> {
-                        reportBackupSave(false, "bufferMissing");
-                        cleanupStagedBackup();
-                    });
-                    return;
-                }
-                backupPickerLaunched = true;
-                final String filename =
-                    pendingBackupFilename != null ? pendingBackupFilename : "red-panda-backup.rpd";
-                runOnUiThread(() -> launchBackupPicker(filename));
+                stream.close();
+                stream = null;
+                runOnUiThread(this::openPicker);
             } catch (Exception error) {
-                cleanupStagedBackup();
-                runOnUiThread(() -> reportBackupSave(false, "saveFailed"));
+                runOnUiThread(() -> finish(false, "saveFailed"));
             }
         }
 
         @JavascriptInterface
-        public void cancelBackup() {
-            runOnUiThread(MainActivity.this::cleanupStagedBackup);
+        public synchronized void cancelBackup() {
+            if (stream != null) release();
+        }
+
+        private synchronized void openPicker() {
+            if (destroyed || owner != documentVersion || isFinishing()) {
+                release();
+                return;
+            }
+            if (legacy == null && (staged == null || !staged.exists())) {
+                finish(false, "bufferMissing");
+                return;
+            }
+            pickerOpen = true;
+            try {
+                launchBackupPicker(filename == null ? "red-panda-backup.rpd" : filename);
+            } catch (Exception error) {
+                finish(false, "saveFailed");
+            }
+        }
+
+        synchronized void onResult(Uri destination) {
+            if (!pickerOpen) return;
+            pickerOpen = false;
+            if (destination == null) {
+                release();
+                if (owner == documentVersion) reportBackupSave(false, "cancelled");
+                return;
+            }
+            // Detach before starting the worker. Activity destruction can now
+            // clean up an unfinished stage without removing the worker's file.
+            File source = staged;
+            String encoded = legacy;
+            staged = null;
+            legacy = null;
+            BackupCopy.start(source, encoded, () -> getContentResolver().openOutputStream(destination), ok -> {
+                String message = ok ? displayName(destination) : "saveFailed";
+                runOnUiThread(() -> finish(ok, message));
+            });
+        }
+
+        private synchronized void finish(boolean ok, String message) {
+            release();
+            if (!destroyed && owner == documentVersion) reportBackupSave(ok, message);
+        }
+
+        synchronized void destroy() {
+            destroyed = true;
+            release();
         }
     }
 
@@ -369,13 +403,7 @@ public class MainActivity extends Activity {
         // append .gz for the gzip MIME type. The file is still gzip data.
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, filename);
-        try {
-            startActivityForResult(intent, BACKUP_SAVE_REQUEST_CODE);
-        } catch (Exception error) {
-            pendingBackupBase64 = null;
-            cleanupStagedBackup();
-            reportBackupSave(false, "saveFailed");
-        }
+        startActivityForResult(intent, BACKUP_SAVE_REQUEST_CODE);
     }
 
     private class ClipboardBridge {
@@ -477,7 +505,7 @@ public class MainActivity extends Activity {
     }
 
     private void reportBackupSave(boolean ok, String message) {
-        if (webView == null) return;
+        if (webView == null || isFinishing() || isDestroyed()) return;
         String script = "window.__backupSaveResult && window.__backupSaveResult(" + ok + "," + JSONObject.quote(message == null ? "" : message) + ")";
         webView.evaluateJavascript(script, null);
     }
@@ -505,33 +533,7 @@ public class MainActivity extends Activity {
                 fileChooserCallback = null;
             }
         } else if (requestCode == BACKUP_SAVE_REQUEST_CODE) {
-            String encoded = pendingBackupBase64;
-            pendingBackupBase64 = null;
-            File tempFile = pendingBackupTempFile;
-            if (resultCode != RESULT_OK || data == null || data.getData() == null || (encoded == null && tempFile == null)) {
-                cleanupStagedBackup();
-                reportBackupSave(false, "cancelled");
-                return;
-            }
-            try (OutputStream output = getContentResolver().openOutputStream(data.getData())) {
-                if (output == null) throw new IllegalStateException("openFailed");
-                if (tempFile != null && tempFile.exists()) {
-                    try (InputStream input = new FileInputStream(tempFile)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int read;
-                        while ((read = input.read(buffer)) != -1) {
-                            output.write(buffer, 0, read);
-                        }
-                    }
-                } else if (encoded != null) {
-                    output.write(Base64.decode(encoded, Base64.DEFAULT));
-                }
-                reportBackupSave(true, displayName(data.getData()));
-            } catch (Exception error) {
-                reportBackupSave(false, "saveFailed");
-            } finally {
-                cleanupStagedBackup();
-            }
+            backupBridge.onResult(resultCode == RESULT_OK && data != null ? data.getData() : null);
         }
     }
 
@@ -669,7 +671,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        cleanupStagedBackup();
+        backupBridge.destroy();
         if (webView != null) {
             webView.destroy();
             webView = null;

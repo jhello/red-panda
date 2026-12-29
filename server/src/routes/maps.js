@@ -40,8 +40,11 @@ function normalizeAmapPoi(poi = {}, fallback = { lat: 0, lng: 0 }) {
 }
 
 function googleComponent(place, type) {
-  const item = (place?.addressComponents || []).find((c) => (c.types || []).includes(type));
-  return item?.longName || item?.shortName || '';
+  // Places v1 and Geocoding v3 use different names for the same components.
+  const components = place?.addressComponents ?? place?.address_components;
+  if (!Array.isArray(components)) return '';
+  const item = components.find((c) => c?.types?.includes(type));
+  return item?.longText || item?.long_name || item?.shortText || item?.short_name || '';
 }
 
 function distanceMeters(a, b) {
@@ -269,6 +272,7 @@ export function registerMapRoutes({ route, config, state, mapLimiter, aiLimiter 
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
         throw new HttpError(400, '地图坐标无效', 'validation_error');
       }
+      const includePois = body.includePois !== false;
       let formatted = '';
       let component = {};
       let pois = [];
@@ -290,7 +294,8 @@ export function registerMapRoutes({ route, config, state, mapLimiter, aiLimiter 
           street: amapText(streetNumber.street) || amapText(result.roads?.[0]?.name),
           street_number: amapText(streetNumber.number),
         };
-        pois = (Array.isArray(result.pois) ? result.pois : []).slice(0, 20).map((p) =>
+        const points = includePois && Array.isArray(result.pois) ? result.pois : [];
+        pois = points.slice(0, 20).map((p) =>
           normalizeAmapPoi(
             {
               ...p,
@@ -315,11 +320,13 @@ export function registerMapRoutes({ route, config, state, mapLimiter, aiLimiter 
           street: googleComponent(result, 'route'),
           street_number: googleComponent(result, 'street_number'),
         };
-        const data = await googlePlaces('searchNearby', {
-          locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius: 1000 } },
-          maxResultCount: 20,
-        });
-        pois = (Array.isArray(data.places) ? data.places : []).map((p) => normalizeGooglePlace(p, { lat, lng }));
+        if (includePois) {
+          const data = await googlePlaces('searchNearby', {
+            locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius: 1000 } },
+            maxResultCount: 20,
+          });
+          pois = (Array.isArray(data.places) ? data.places : []).map((p) => normalizeGooglePlace(p, { lat, lng }));
+        }
       }
       return {
         status: 200,
