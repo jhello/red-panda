@@ -2109,7 +2109,7 @@ img.seal {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(var(--nav-h-expanded, var(--nav-h, 96px)) + var(--safe-bottom) + 8px);
+  bottom: calc(var(--nav-h, 96px) + var(--safe-bottom) + 8px);
   height: 0;
   z-index: 4;
   display: flex;
@@ -2118,7 +2118,7 @@ img.seal {
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity .12s ease;
+  transition: opacity .12s ease, bottom .32s cubic-bezier(0.25, 0.1, 0.25, 1);
   will-change: opacity, height;
 }
 .trip-delete-reveal .trip-delete-wrap {
