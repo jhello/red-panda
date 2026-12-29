@@ -3339,7 +3339,13 @@
   function paintCreateLabel() {
     const btn = navHost?.querySelector('.nav-create');
     if (!btn) return;
-    btn.textContent = draftLabelActive ? t('draft.title') : '＋';
+    if (draftLabelActive) {
+      btn.classList.add('is-draft');
+      btn.textContent = t('draft.title');
+    } else {
+      btn.classList.remove('is-draft');
+      btn.innerHTML = '<img class="nav-create-icon" src="./logo.png" alt="" draggable="false">';
+    }
   }
 
   /** 浮层收起或离开时立刻恢复加号。 */
@@ -5108,7 +5114,10 @@
   /** 实测底部悬浮导航栏高度，页面和草稿浮层据此让位。 */
   function updateNavHeight() {
     const bar = navHost?.querySelector('.nav-bar');
-    const height = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    const create = navHost?.querySelector('.nav-create');
+    const barH = bar ? bar.getBoundingClientRect().height : 0;
+    const createH = create ? create.getBoundingClientRect().height : 0;
+    const height = Math.round(Math.max(barH, createH));
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty('--nav-h', `${height}px`);
     // 导航收缩只改变浮层自身高度，不能缩短页面；底部留白始终按展开高度预留。
@@ -5413,7 +5422,12 @@
   function navBar() {
     const active = currentRouteName;
     const isActive = (name) => (active === name ? ' is-active' : '');
+    const createInner = draftLabelActive
+      ? t('draft.title')
+      : '<img class="nav-create-icon" src="./logo.png" alt="" draggable="false">';
+    const createClass = draftLabelActive ? ' is-draft' : '';
     return `
+      <button class="nav-create${createClass}" data-action="new" aria-label="${t('new.title')}">${createInner}</button>
       <nav class="nav-bar">
         <span class="nav-indicator is-hidden" aria-hidden="true"></span>
         <button class="nav-btn nav-journeys${isActive('home')}" data-action="current-journey" data-nav-name="home">
@@ -5422,7 +5436,6 @@
         <button class="nav-btn nav-memories${isActive('memories')}" data-action="memories" data-nav-name="memories">
           ${navIcon('memories')}<span class="nav-label">${t('nav.memories')}</span>
         </button>
-        <button class="nav-btn nav-create" data-action="new" aria-label="${t('new.title')}">＋</button>
         <button class="nav-btn nav-discover${isActive('discover')}" data-action="discover" data-nav-name="discover">
           ${navIcon('discover')}<span class="nav-label">${t('nav.discover')}</span>
         </button>
@@ -8619,7 +8632,7 @@
       }
       return;
     }
-    if (event.target.closest('.nav-bar')) return;
+    if (event.target.closest('.nav-bar') || event.target.closest('.nav-create')) return;
     if (insideLayer) {
       if (expandedDraftId) {
         collapseExpanded();

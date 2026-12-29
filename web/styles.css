@@ -405,7 +405,7 @@ code {
 }
 
 .app-nav.is-compact .nav-bar {
-  width: min(100%, 276px);
+  width: min(calc(100% - 60px), 240px);
   gap: 0;
   padding: 4px 4px;
 }
@@ -438,13 +438,13 @@ code {
   transition: transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-.app-nav.is-compact .nav-btn.nav-create {
+.app-nav.is-compact .nav-create {
   width: 48px;
   height: 48px;
   font-size: 24px;
 }
 
-.app-nav.is-compact .nav-btn.nav-create.is-draft {
+.app-nav.is-compact .nav-create.is-draft {
   font-size: 11px;
 }
 
@@ -478,7 +478,8 @@ code {
   text-align: center;
 }
 
-.nav-btn.nav-create {
+.nav-create {
+  pointer-events: auto;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -486,22 +487,35 @@ code {
   height: 56px;
   min-width: 0;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--glass-line);
   border-radius: 50%;
-  background: linear-gradient(140deg, var(--brand), var(--brand-deep));
-  color: #fff8f2;
+  background: var(--glass-bar-strong);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  color: var(--ink);
   font-size: 28px;
   line-height: 1;
-  box-shadow: 0 12px 26px var(--brand-shadow);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.04);
+  cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   touch-action: manipulation;
-  transition: width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), font-size 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease;
+  overflow: hidden;
+  transition: width 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), font-size 0.28s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.18s ease, background 0.2s ease;
 }
 
-.nav-btn.nav-create:active {
+.nav-create:active {
   transform: scale(0.94);
+}
+
+.nav-create-icon {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+  pointer-events: none;
 }
 
 .center-screen {
@@ -1034,11 +1048,12 @@ img.seal {
 }
 
 /* 点加号浮出草稿列表时，按钮临时显示「草稿」，字形与其他导航文字一致 */
-.nav-btn.nav-create.is-draft {
+.nav-create.is-draft {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
+  padding: 0 4px;
 }
 
 /* ---- page --------------------------------------------------------------- */
@@ -1732,6 +1747,8 @@ img.seal {
   pointer-events: none;
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 12px;
   padding: 0 max(16px, var(--safe-left)) 0 max(16px, var(--safe-right));
 }
 
@@ -1742,8 +1759,8 @@ img.seal {
 .nav-bar {
   pointer-events: auto;
   position: relative;
-  width: min(100%, 420px);
-  margin: 0 auto;
+  width: min(calc(100% - 68px), 340px);
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1810,12 +1827,12 @@ img.seal {
     bottom: calc(8px + var(--safe-bottom));
   }
   .nav-bar {
-    width: min(100%, 460px);
+    width: min(calc(100% - 62px), 380px);
     padding: 4px 6px;
     gap: 2px;
   }
   .app-nav.is-compact .nav-bar {
-    width: min(100%, 308px);
+    width: min(calc(100% - 58px), 260px);
     padding: 4px 4px;
     gap: 0;
   }
@@ -1823,7 +1840,7 @@ img.seal {
     padding: 4px 2px;
     font-size: 11px;
   }
-  .nav-btn.nav-create {
+  .nav-create {
     width: 46px;
     height: 46px;
     font-size: 22px;
