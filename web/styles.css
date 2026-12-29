@@ -311,14 +311,14 @@ code {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 6px 4px;
+  padding: 6px 1px;
   border: 0;
   border-radius: 16px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
   text-align: center;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
@@ -337,7 +337,7 @@ code {
 .nav-btn.is-active:active {
   color: var(--ink);
   background: transparent;
-  font-size: 12px;
+  font-size: 10px;
 }
 
 .nav-btn:active {
@@ -393,10 +393,11 @@ code {
 }
 
 .nav-label {
-  max-width: 6em;
+  max-width: 10em;
   line-height: 1.15;
   display: block;
   overflow: hidden;
+  text-overflow: clip;
   max-height: 16px;
   white-space: nowrap;
   opacity: 1;
@@ -405,7 +406,7 @@ code {
 }
 
 .app-nav.is-compact .nav-bar {
-  width: min(calc(100% - 60px), 240px);
+  width: min(calc(100% - 64px), 240px);
   gap: 0;
   padding: 4px 4px;
 }
@@ -1748,8 +1749,8 @@ img.seal {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 12px;
-  padding: 0 max(16px, var(--safe-left)) 0 max(16px, var(--safe-right));
+  gap: 8px;
+  padding: 0 max(12px, var(--safe-left)) 0 max(12px, var(--safe-right));
 }
 
 .app-nav[hidden] {
@@ -1759,7 +1760,7 @@ img.seal {
 .nav-bar {
   pointer-events: auto;
   position: relative;
-  width: min(calc(100% - 68px), 340px);
+  width: min(calc(100% - 64px), 360px);
   margin: 0;
   display: flex;
   align-items: center;
