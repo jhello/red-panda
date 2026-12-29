@@ -8,7 +8,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE = fs.readFileSync(path.join(HERE, '..', '..', 'web', 'connection.js'), 'utf8');
 
 // Load the browser script into a sandbox with a fake global.
-function loadModule() {
+function loadModule(overrides = {}) {
   const module = { exports: {} };
   const sandbox = {
     module,
@@ -18,6 +18,7 @@ function loadModule() {
     setTimeout,
     clearTimeout,
     fetch: undefined,
+    ...overrides,
   };
   sandbox.globalThis = sandbox;
   // eslint-disable-next-line no-new-func
@@ -34,6 +35,34 @@ function jsonResponse(body, ok = true) {
     json: async () => body,
   };
 }
+
+test('旧 WebView 没有 AbortSignal.timeout 时仍能连接，超时会中断请求并释放定时器', async () => {
+  const active = new Set();
+  const legacy = loadModule({
+    AbortSignal: {},
+    setTimeout(fn, ms) {
+      const timer = setTimeout(fn, ms);
+      active.add(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      active.delete(timer);
+      clearTimeout(timer);
+    },
+  });
+  const manager = legacy.createConnectionManager({
+    getServer: () => 'http://server.test',
+    fetch: async (_url, init) => jsonResponse({ ok: !init.signal.aborted }),
+  });
+  assert.equal(await manager.probe(), true);
+  assert.equal(active.size, 0);
+  const slow = (_url, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')));
+  });
+  await assert.rejects(legacy.fetchWithTimeout(slow, '/api/me', {}, 5), { name: 'TimeoutError' });
+  await assert.rejects(legacy.fetchWithTimeout(async () => { throw new TypeError('network'); }, '/api/me', {}, 5), TypeError);
+  assert.equal(active.size, 0);
+});
 
 test('探测服务器：健康检查通过才算在线', async () => {
   const calls = [];

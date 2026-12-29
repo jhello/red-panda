@@ -1,4 +1,5 @@
 # Runtime data
+.tmp/
 data/
 .env
 .env.local

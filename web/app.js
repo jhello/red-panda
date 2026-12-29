@@ -12,7 +12,6 @@
     currency: 'red-panda.currency',
     groupSeparator: 'red-panda.group-separator',
     decimalSeparator: 'red-panda.decimal-separator',
-    drafts: 'red-panda.drafts',
     mapProvider: 'red-panda.map-provider',
     mapLayer: 'red-panda.map-layer',
   };
@@ -38,6 +37,7 @@
 
   const state = {
     ready: false,
+    session: 0,
     token: localStorage.getItem(STORAGE.token) || '',
     user: null,
     server: '',
@@ -107,14 +107,17 @@
   } = window.RedPandaBackup;
 
   const {
-    localDb,
+    localDbName,
     storeAll,
-    storePut,
-    storeDelete,
+    transaction,
+    readDrafts,
+    updateDraft,
+    clearMediaObjectUrls,
     hydrateClientProfile,
     localDataApi,
   } = window.RedPandaStorage.createLocalStorage({
     getUser: () => state.user,
+    getSession: () => state.session,
     getLocale: () => getLocale(),
     applySavedLocale: (savedLocale) => {
       const rawSaved = localStorage.getItem(STORAGE.lang);
@@ -569,6 +572,7 @@
 
   function fmtDate(iso) {
     if (!iso) return '—';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return fmtDay(iso);
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '—';
     const prefs = getRegionPrefs();
@@ -819,11 +823,65 @@
     }
   }
 
-  function clearToken() {
-    state.token = '';
-    state.user = null;
+  // A new login, including re-login to the same account, invalidates any
+  // outstanding previews, confirmations and AI turns from the old session.
+  function resetAccountState() {
+    state.session += 1;
+    toastEl?.classList.remove('show');
+    lastNetworkToast = 0;
     state.journeys = [];
     state.currentJourney = null;
+    state.currentJourneyId = null;
+    state.memoryJourneyId = null;
+    state.tripAnchorId = null;
+    state.recycleJourneys = [];
+    renderTripStage._loading = false;
+    pendingImport = null;
+    importPreparing = false;
+    databaseStatus = { text: () => '', percent: null, kind: '' };
+    databaseSnapshotCache = null;
+    resetPlanState();
+    planStateSnapshot = null;
+    planAddressRequest = null;
+    pendingDraft = null;
+    accountDrafts = [];
+    draftOverlayOpen = false;
+    expandedDraftId = null;
+    pendingTabHash = '';
+    pendingTabAfter = null;
+    closeInlineConfirm();
+    clearMediaObjectUrls();
+    if (overlayHost) overlayHost.replaceChildren();
+  }
+
+  function checkSession(session) {
+    if (session !== state.session) throw new ApiError(t('api.sessionExpired'), 0, 'session_changed');
+  }
+
+  async function hydrateAccount(user) {
+    const changed = window.RedPandaStorage.localDbNameForUser(user) !== localDbName();
+    if (changed) {
+      resetAccountState();
+      cacheUser(null);
+      // A background /me refresh can replace the account while a private
+      // form is still on screen. Detach it before reading the new database.
+      app.replaceChildren();
+      navHost?.replaceChildren();
+    }
+    const session = state.session;
+    if (changed || !state.user) state.user = user;
+    // A full profile store must not hide readable drafts or prevent login.
+    const [profile, drafts] = await Promise.allSettled([hydrateClientProfile(user), readDrafts()]);
+    checkSession(session);
+    if (drafts.status === 'fulfilled') accountDrafts = drafts.value;
+    if (drafts.status === 'rejected' || profile.status === 'rejected') toast(t('api.localLoadFailed'), 'error');
+    return profile.status === 'fulfilled' ? profile.value : { ...state.user, ...user };
+  }
+
+  function clearToken() {
+    resetAccountState();
+    state.token = '';
+    state.user = null;
     localStorage.removeItem(STORAGE.token);
     localStorage.removeItem(STORAGE.user);
   }
@@ -861,11 +919,15 @@
   }
 
   async function api(path, options = {}) {
+    const session = state.session;
     const { method = 'GET', body, auth = true, timeout = 30000, raw = false, contentType = '' } = options;
     const pathname = path.split('?')[0];
     if (/^\/api\/(journeys|memories)(\/|$)/.test(pathname) || ['/api/me/profile', '/api/me/locale', '/api/me/usual-origin', '/api/me/region', '/api/me/documents'].includes(pathname)) {
+      if (!state.user) throw new ApiError(t('api.sessionExpired'), 401, 'unauthorized');
       const local = await localDataApi(path, options);
-      if (local !== null) return local;
+      checkSession(session);
+      if (local === null) throw new ApiError(t('api.not_found'), 405, 'method_not_allowed');
+      return local;
     }
     if (!state.server) throw new ApiError(t('api.noServer'), 0, 'no_server');
     // The server is known to be unreachable: fail immediately instead of
@@ -882,13 +944,13 @@
 
     let response;
     try {
-      response = await fetch(`${state.server}${path}`, {
+      response = await RedPandaConnection.fetchWithTimeout(fetch, `${state.server}${path}`, {
         method,
         headers,
         body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeout),
-      });
+      }, timeout);
     } catch (error) {
+      checkSession(session);
       const timedOut = error.name === 'TimeoutError';
       if (state.ready) {
         if (timedOut) {
@@ -906,10 +968,12 @@
       }
       throw new ApiError(t('api.network'), 0, 'network');
     }
+    checkSession(session);
     // Any answer means the server is reachable, even if it reports an error.
     if (state.online !== true) setOnline(true);
 
     const text = await response.text();
+    checkSession(session);
     let data = null;
     if (text) {
       try {
@@ -920,12 +984,12 @@
     }
 
     if (!response.ok) {
-      if (response.status === 401 && auth) {
+      if (response.status === 401 && auth && data?.code === 'unauthorized') {
         clearToken();
         state.authTab = 'login';
         if (state.ready) toast(t('api.sessionExpired'), 'error');
         setTimeout(() => {
-          if (state.ready) render();
+          if (state.ready && !state.token) render();
         }, 0);
       }
       throw new ApiError(localizedApiError(data, response.status), response.status, data?.code);
@@ -1007,7 +1071,7 @@
   }
 
   function showInlineConfirm(message, onConfirm) {
-    pendingInlineConfirm = { message, onConfirm };
+    pendingInlineConfirm = { message, onConfirm, session: state.session, hash: location.hash };
     renderInlineConfirm();
   }
 
@@ -1034,7 +1098,11 @@
     host.innerHTML = `<p>${esc(message)}</p>${percent === null ? '' : `<progress max="100" value="${Math.max(0, Math.min(100, percent))}"></progress><span>${Math.round(percent)}%</span>`}`;
   }
   async function databaseSnapshot() {
-    const [journeys, memories, settings] = await Promise.all([storeAll('journeys'), storeAll('memories'), storeAll('settings')]);
+    const session = state.session;
+    const [journeys, memories, entries] = await Promise.all([storeAll('journeys'), storeAll('memories'), storeAll('settings')]);
+    checkSession(session);
+    // Draft chats were never part of the portable backup.
+    const settings = entries.filter((entry) => entry.id !== 'drafts');
     const media = memories.flatMap((m) => m.media || []);
     const types = [
       { key: 'journeys', name: t('backup.journeys'), count: journeys.length, size: byteSize(journeys) },
@@ -1090,7 +1158,16 @@
       ${estimate.high ? `<p class="database-quota-warn">${t('backup.storageHighWarning')}</p>` : ''}`;
   }
   async function refreshDatabaseStats() {
-    databaseSnapshotCache = await databaseSnapshot();
+    const session = state.session;
+    let snapshot;
+    try {
+      snapshot = await databaseSnapshot();
+    } catch (error) {
+      if (session === state.session) backupStatus(statusText('backup.readFailed'), null, 'error');
+      return;
+    }
+    if (session !== state.session) return;
+    databaseSnapshotCache = snapshot;
     drawDatabaseSummary(databaseSnapshotCache);
     drawDatabaseTypes();
     drawDeviceQuota();
@@ -1105,14 +1182,14 @@
       <section class="database-table"><div class="database-table-head"><strong>${t('backup.details')}</strong><div><button class="link subtle" data-action="database-sort-count">${t('backup.byCount')}<span class="database-sort-arrow" aria-hidden="true"></span></button><button class="link subtle" data-action="database-sort-size">${t('backup.bySize')}<span class="database-sort-arrow" aria-hidden="true"></span></button></div></div><div id="database-types"><div class="skeleton-block"></div></div></section>
       <p class="panel-sub">${t('backup.sizeNote')}</p>
     </main></div>`;
-    databaseSnapshotCache = await databaseSnapshot();
-    drawDatabaseSummary(databaseSnapshotCache);
-    drawDatabaseTypes();
-    drawDeviceQuota();
+    const session = state.session;
+    await refreshDatabaseStats();
+    if (session !== state.session) return;
     renderBackupStatus();
     renderImportReview();
   }
   async function exportBackup() {
+    const session = state.session;
     // Invoke the destination picker during the user gesture where supported.
     const filename = formatBackupFilename();
     let destination = null;
@@ -1124,6 +1201,7 @@
           types: [{ description: 'Red Panda backup', accept: { 'application/gzip': ['.rpd'] } }],
         });
       } catch (error) {
+        checkSession(session);
         if (error.name === 'AbortError') {
           backupStatus(statusText('backup.exportCancelled'));
           return;
@@ -1131,6 +1209,7 @@
         destination = null;
       }
     }
+    checkSession(session);
     const snapshot = await databaseSnapshot();
     const { journeys, memories, settings } = snapshot;
     const mediaTotal = snapshot.types.find((x) => x.key === 'media').count;
@@ -1144,6 +1223,7 @@
       const media = [];
       for (const v of m.media || []) {
         media.push({ ...v, url: undefined, blob: undefined, data: v.blob ? await blobToBase64(v.blob) : '' });
+        checkSession(session);
         mediaDone++;
         backupStatus(
           statusText('backup.memoriesExporting', { i: i + 1, n: memories.length, done: mediaDone, total: mediaTotal }),
@@ -1170,17 +1250,25 @@
     backupStatus(statusText('backup.compressing'), 85);
     const stream = new Blob([new TextEncoder().encode(JSON.stringify(data))]).stream().pipeThrough(new CompressionStream('gzip'));
     const file = await new Response(stream).blob();
+    checkSession(session);
     const summaryText = () => `${t('backup.exportSuccess')} · ${journeyRecords.length} ${t('backup.journeyUnit')} · ${packed.length} ${t('backup.memoryUnit')} · ${mediaDone} ${t('backup.mediaUnit')} · ${settings.length} ${t('backup.settingUnit')}`;
     if (destination) {
       const writer = await destination.createWritable();
+      if (session !== state.session) {
+        await writer.abort();
+        return;
+      }
       await writer.write(file);
       await writer.close();
+      checkSession(session);
       backupStatus(() => `${summaryText()} · ${destination.name}`, 100, 'success');
     } else if (androidSave) {
       backupStatus(statusText('backup.packagedChoose'), 92);
       const savedName = await saveBackupViaAndroid(window.AndroidBackup, filename, file, (pct) => {
+        if (session !== state.session) return;
         backupStatus(statusText('backup.sendingToDevice', { percent: pct }), 92 + Math.round(pct * 0.06));
       });
+      checkSession(session);
       backupStatus(() => `${summaryText()} · ${savedName}`, 100, 'success');
     } else {
       const a = document.createElement('a');
@@ -1207,9 +1295,10 @@
   // In-page review card: no native confirm dialog interrupts the user, and
   // nothing is written to IndexedDB until they press the confirm button.
   function renderImportReview(plan = pendingImport) {
+    if (plan && (plan.session !== state.session || plan.owner !== localDbName())) return;
+    pendingImport = plan || null;
     const host = document.getElementById('import-review');
     if (!host) return;
-    pendingImport = plan || null;
     if (!plan) {
       host.hidden = true;
       host.innerHTML = '';
@@ -1229,6 +1318,8 @@
 
   // Read and compare only. The returned plan is held until the user confirms.
   async function prepareImport(file) {
+    const session = state.session;
+    const owner = localDbName();
     backupStatus(statusText('backup.readingFile', { file: file.name }), 0);
     let buf;
     try {
@@ -1236,6 +1327,7 @@
     } catch {
       throw backupError('readFailed');
     }
+    checkSession(session);
     const u = new Uint8Array(buf);
     backupStatus(statusText('backup.decompressing'), 15);
     if (u[0] === 0x1f && u[1] === 0x8b) {
@@ -1252,6 +1344,7 @@
       throw backupError('invalidFile');
     }
     const parsed = await parseBackupEnvelope(rawData);
+    checkSession(session);
     if (!parsed.ok) {
       if (parsed.errorCode === 'unsupportedVersion') {
         throw localizedError('backup.unsupportedVersion', { version: parsed.version });
@@ -1259,6 +1352,7 @@
       throw localizedError(`backup.${parsed.errorCode}`);
     }
     const normalized = parsed.data;
+    normalized.settings = normalized.settings.filter((entry) => entry.id !== 'drafts');
     backupStatus(statusText('backup.journeysRead', { n: normalized.journeys.length }), 25);
     const memories = [];
     let count = 0;
@@ -1283,23 +1377,25 @@
     const [oldJourneys, oldMemories, oldSettings] = await Promise.all([
       storeAll('journeys'), storeAll('memories'), storeAll('settings'),
     ]);
+    checkSession(session);
     const [journeyStats, memoryStats, settingStats] = await Promise.all([
       compareBackupRecords(normalized.journeys, oldJourneys),
       compareBackupRecords(memories, oldMemories, true),
-      compareBackupRecords(normalized.settings, oldSettings),
+      compareBackupRecords(normalized.settings, oldSettings.filter((entry) => entry.id !== 'drafts')),
     ]);
     const oldMedia = oldMemories.flatMap((m) => m.media || []);
     const newMedia = memories.flatMap((m) => m.media || []);
     const mediaStats = await compareBackupRecords(newMedia, oldMedia);
+    checkSession(session);
     backupStatus(statusText('backup.comparing'), 82);
-    return { file, journeyStats, memoryStats, settingStats, mediaStats };
+    return { session, owner, file, journeyStats, memoryStats, settingStats, mediaStats };
   }
 
   async function commitImport(plan) {
+    checkSession(plan.session);
+    if (!state.user || plan.owner !== localDbName()) throw new ApiError(t('api.sessionExpired'), 0, 'session_changed');
     backupStatus(statusText('backup.importing'), 85);
-    const db = await localDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(['journeys', 'memories', 'settings'], 'readwrite');
+    await transaction(['journeys', 'memories', 'settings'], 'readwrite', (tx) => {
       for (const j of plan.journeyStats.records) tx.objectStore('journeys').put(j);
       for (const m of plan.memoryStats.records) tx.objectStore('memories').put(m);
       for (const s of plan.settingStats.records) {
@@ -1310,20 +1406,20 @@
           : s;
         tx.objectStore('settings').put(record);
       }
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
     });
+    checkSession(plan.session);
+    if (plan.memoryStats.records.length) clearMediaObjectUrls();
     renderImportReview(null);
     await refreshDatabaseStats();
+    checkSession(plan.session);
     backupStatus(() => t('backup.mergeComplete', { results: importResults(plan).join('\n') }), 100, 'success');
   }
   async function pingServer(server) {
     let response;
     try {
-      response = await fetch(`${server}/api/health`, {
+      response = await RedPandaConnection.fetchWithTimeout(fetch, `${server}/api/health`, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
-      });
+      }, 8000);
     } catch {
       throw new Error(t('api.pingUnreachable'));
     }
@@ -1355,7 +1451,9 @@
     if (!state.server) { toast(t('api.noServer'), 'error'); return false; }
     if (state.online === true) return true;
     if (state.online === false) { toast(t('offline.error'), 'error'); scheduleReconnect(); return false; }
+    const session = state.session;
     const alive = await connection.ensure(timeout);
+    if (session !== state.session) return false;
     state.online = connection.online;
     if (!alive) { toast(t('offline.error'), 'error'); scheduleReconnect(); return false; }
     return true;
@@ -1367,15 +1465,10 @@
     try {
       const data = await api('/api/me', { timeout: 8000 });
       setOnline(true);
-      state.user = await hydrateClientProfile(data.user);
+      state.user = await hydrateAccount(data.user);
       cacheUser(state.user);
       render();
     } catch (error) {
-      if (error.status === 401) {
-        clearToken();
-        render();
-        return;
-      }
       // Offline or server error: keep the cached session and local data.
       if (error.code === 'network' || error.code === 'timeout') {
         setOnline(false);
@@ -1510,7 +1603,9 @@
 
   // ---- rendering ----------------------------------------------------------
 
+  let pageRevision = 0;
   function render({ animate = true } = {}) {
+    pageRevision += 1;
     document.body.classList.remove('trip-menu-open');
     document.documentElement.classList.toggle('is-locale-switching', !animate);
     if (!state.ready) {
@@ -1872,17 +1967,25 @@
           auth: false,
           body: { email, password, locale: getLocale() },
         });
+        // Never pair a previous user's cached profile with a new token, even
+        // when the device has no room to persist the replacement profile.
+        clearToken();
         state.token = data.token;
         state.user = data.user;
-        state.user = await hydrateClientProfile(data.user);
-        localStorage.setItem(STORAGE.token, data.token);
-        cacheUser(state.user);
-        toast(t('auth.welcome'));
+        state.user = await hydrateAccount(data.user);
+        try {
+          localStorage.setItem(STORAGE.token, data.token);
+          cacheUser(state.user);
+        } catch {
+          toast(t('api.localWriteFailed'), 'error');
+        }
+        if (!toastEl?.classList.contains('show')) toast(t('auth.welcome'));
         // 登录后回到默认的行程页，并且不留下多余的历史记录。
         historyDepth = 0;
         history.replaceState(null, '', '#/');
         render();
       } catch (error) {
+        if (error.code === 'session_changed' || !form.isConnected) return;
         if (error.code === 'email_not_verified') {
           toast(t('auth.verifyFirst'));
           navigate(`#/pending?email=${encodeURIComponent(email)}`);
@@ -2150,12 +2253,29 @@
     });
   }
 
-  /** 行程的时间范围：优先用计划里的时间，没有就用创建时间兜底。 */
+  /** 未定日期不能用创建时间或 AI 猜测的日期替代。 */
   function journeyRange(journey) {
-    const plan = journey?.plan?.items?.length ? journey.plan : null;
-    const depart = journey?.depart_time || plan?.departTime || journey?.created_at || '';
-    const ret = journey?.return_time || plan?.returnTime || '';
+    const plan = journey?.plan;
+    const depart = plan?.departDateRange?.uncertain ? ''
+      : journey?.depart_time || plan?.departTime || journey?.created_at || '';
+    const ret = plan?.returnDateRange?.uncertain ? ''
+      : journey?.return_time || plan?.returnTime || '';
     return { depart, ret };
+  }
+
+  function selectedTimeText(plan, kind) {
+    const dates = plan?.[kind + 'DateRange'];
+    const times = plan?.[kind + 'TimeRange'];
+    if (!dates && !times) return '';
+    if (dates?.uncertain) return t('plan.timeOptUncertain');
+    const first = dates?.start || plan[kind + 'Time']?.slice(0, 10) || '';
+    const last = dates?.end || first;
+    const join = (a, b) => !b || a === b ? a : `${a} ${t('plan.timeJoin')} ${b}`;
+    if (times?.allDay || times?.uncertain || !times) {
+      const label = times?.allDay ? t('plan.timeOptAllDay') : times?.uncertain ? t('plan.timeOptUncertain') : '';
+      return [join(fmtDay(first), fmtDay(last)), label].filter(Boolean).join(' ');
+    }
+    return join(fmtDateTimeSetting(first, times.start), fmtDateTimeSetting(last, times.end));
   }
 
   function journeyDestinations(journey) {
@@ -2169,14 +2289,18 @@
 
   function journeyStartMs(journey) {
     const { depart } = journeyRange(journey);
-    const t = depart ? Date.parse(depart) : NaN;
+    const t = depart ? parseDayLocal(depart).getTime() : NaN;
     return Number.isFinite(t) ? t : null;
   }
   function journeyEndMs(journey) {
     const { depart, ret } = journeyRange(journey);
-    const end = ret ? Date.parse(ret) : NaN;
+    const end = ret ? parseDayLocal(ret).getTime() : NaN;
+    if (Number.isFinite(end) && (ret.length === 10 || journey.plan?.returnTimeRange?.allDay)) {
+      const day = new Date(end);
+      return day.setHours(23, 59, 59, 999);
+    }
     if (Number.isFinite(end)) return end;
-    const start = depart ? Date.parse(depart) : NaN;
+    const start = depart ? parseDayLocal(depart).getTime() : NaN;
     return Number.isFinite(start) ? start : null;
   }
   function isJourneyOngoing(journey, now = Date.now()) {
@@ -2238,6 +2362,7 @@
 
   function tripStatusLabelForJourney(journey, now = Date.now()) {
     if (!journey) return '';
+    if (journey.plan?.departDateRange?.uncertain) return t('plan.timeOptUncertain');
     if (isJourneyOngoing(journey, now)) return t('trip.ongoing');
     if (isJourneyFuture(journey, now)) return t('trip.upcoming');
     return t('trip.ended');
@@ -2266,11 +2391,11 @@
         <div class="trip-times">
           <div>
             <span>${t('plan.fieldDepart')}</span>
-            <b>${esc(fmtDate(depart))}</b>
+            <b>${esc(selectedTimeText(journey.plan, 'depart') || fmtDate(depart))}</b>
           </div>
           <div>
             <span>${t('plan.fieldReturn')}</span>
-            <b>${esc(ret ? fmtDate(ret) : '—')}</b>
+            <b>${esc(selectedTimeText(journey.plan, 'return') || (ret ? fmtDate(ret) : '—'))}</b>
           </div>
         </div>
       </section>`;
@@ -2492,20 +2617,20 @@
 
   /** 行程页：默认页面，展示当前正在进行的行程。 */
   function renderTrip() {
-    renderTripStage({ anchorId: state.tripAnchorId || null, mode: 'current' });
+    renderTripStage({ anchorId: state.tripAnchorId ?? null, mode: 'current' });
   }
 
   function tripStageSig(journeys, anchorId, mode) {
     // Signature only changes when rendered trip content changes; avoid re-render on unrelated updates.
     const list = (journeys || []).filter((j) => !j.deleted_at).map((j) => `${j.id}:${j.deleted_at || ''}:${j.depart_time || ''}:${j.return_time || ''}:${j.name || ''}:${j.description || ''}`);
-    return `${mode}|${anchorId || ''}|${list.join(',')}`;
+    return `${mode}|${anchorId ?? ''}|${list.join(',')}`;
   }
 
   function renderTripStage({ anchorId = null, mode = 'current', preserveScroll = false } = {}) {
     const journeys = (state.journeys || []).filter((j) => !j.deleted_at);
     const now = Date.now();
     let anchor = null;
-    if (anchorId) anchor = journeys.find((j) => String(j.id) === String(anchorId)) || null;
+    if (anchorId != null) anchor = journeys.find((j) => String(j.id) === String(anchorId)) || null;
     if (!anchor && mode === 'current') {
       anchor = pickTrip(journeys).journey;
     }
@@ -2523,7 +2648,7 @@
     const past = neighbors.past;
     const future = neighbors.future;
     const showMenu = isCurrent; // menu only meaningful for current context; for past/future top reveals empty
-    const sig = tripStageSig(journeys, displayAnchor?.id || null, mode);
+    const sig = tripStageSig(journeys, displayAnchor?.id ?? null, mode);
     const existing = document.getElementById('trip-stage');
     if (existing && existing.dataset.sig === sig && existing.dataset.dragging !== '1') {
       return; // no visual change
@@ -2567,31 +2692,32 @@
 
     // refresh from storage (only once per render)
     if (renderTripStage._loading) return;
+    const session = state.session;
     renderTripStage._loading = true;
     api('/api/journeys')
       .then(({ journeys: fresh }) => {
+        if (session !== state.session) return;
         renderTripStage._loading = false;
         const route = parseRoute();
         if (route.name !== 'home' && route.name !== 'trip') return;
-        if (route.name === 'trip' && String(route.id || '') !== String(displayAnchor?.id || '')) return;
+        if (route.name === 'trip' && String(route.id ?? '') !== String(displayAnchor?.id ?? '')) return;
         if (route.name === 'home' && mode !== 'current') return;
         const stage = document.getElementById('trip-stage');
         if (!stage || stage.dataset.dragging === '1') return;
-        const currentAnchorId = stage?.dataset.anchorId || null;
-        if (String(currentAnchorId || '') !== String(displayAnchor?.id || '')) return;
-        const nextSig = tripStageSig(fresh, displayAnchor?.id || null, mode);
+        if (stage.dataset.anchorId !== String(displayAnchor?.id ?? '')) return;
+        const nextSig = tripStageSig(fresh, displayAnchor?.id ?? null, mode);
         if (stage.dataset.sig === nextSig) {
           state.journeys = fresh; // keep data fresh without rerender
           return;
         }
         const scrollTop = document.getElementById('trip-side-current')?.scrollTop || 0;
         state.journeys = fresh;
-        renderTripStage({ anchorId: displayAnchor?.id || null, mode, preserveScroll: true });
+        renderTripStage({ anchorId: displayAnchor?.id ?? null, mode, preserveScroll: true });
         bindNavScrollBehavior();
         const side = document.getElementById('trip-side-current');
         if (side && scrollTop) side.scrollTop = scrollTop;
       })
-      .catch(() => { renderTripStage._loading = false; });
+      .catch(() => { if (session === state.session) renderTripStage._loading = false; });
   }
 
 
@@ -2603,6 +2729,7 @@
   }
 
   function bindTripDeleteHold(journey) {
+    const session = state.session;
     const btn = document.getElementById('trip-delete-btn');
     if (!btn || !journey) return;
     const bar = btn.querySelector('.trip-delete-progress-bar');
@@ -2630,7 +2757,7 @@
       setProgress(0);
     };
     const finish = async () => {
-      if (!holding) return;
+      if (!holding || !btn.isConnected || session !== state.session) return cleanup();
       holding = false;
       btn.classList.add('is-holding');
       setProgress(1);
@@ -2638,11 +2765,12 @@
       if (timer) { clearTimeout(timer); timer = null; }
       try {
         await api(`/api/journeys/${journey.id}`, { method: 'DELETE' });
+        if (!btn.isConnected || session !== state.session) return;
         state.journeys = (state.journeys || []).map((j) => String(j.id) === String(journey.id) ? { ...j, deleted_at: new Date().toISOString() } : j);
         toast(t('trip.deletedToast'));
         renderTripStage({ anchorId: null, mode: 'current' });
       } catch (error) {
-        toast(error.message, 'error');
+        if (btn.isConnected && session === state.session) toast(error.message, 'error');
         cleanup();
       }
     };
@@ -3185,14 +3313,15 @@
           let target = 'current';
           if (min === distPast) target = 'past';
           else if (min === distFuture) target = 'future';
-          if (target === 'past') {
-            setTrack(w, 0, true);
-            setTimeout(() => { state.tripAnchorId = String(past.id); renderTripStage({ anchorId: past.id, mode: 'past' }); }, 280);
-            return;
-          }
-          if (target === 'future') {
-            setTrack(-w, 0, true);
-            setTimeout(() => { state.tripAnchorId = String(future.id); renderTripStage({ anchorId: future.id, mode: 'future' }); }, 280);
+          if (target === 'past' || target === 'future') {
+            const next = target === 'past' ? past : future;
+            const current = currentPage();
+            setTrack(target === 'past' ? w : -w, 0, true);
+            setTimeout(() => {
+              if (!current() || !stage.isConnected) return;
+              state.tripAnchorId = String(next.id);
+              renderTripStage({ anchorId: next.id, mode: target });
+            }, 280);
             return;
           }
           // Snap back to current.
@@ -3667,12 +3796,14 @@
   let planStateSnapshot = null;
   let planAddressRequest = null;
   let planScrollSettleTimer = null;
+  let savingPlan = null;
 
   /** Full-screen painting behind the plan page, in the same order as the suggestions. */
   const PLAN_BACKGROUNDS = ['paintings/athens.jpg', 'paintings/louvre.jpg', 'paintings/neuschwanstein.jpg'];
   const PLAN_BACKGROUNDS_WIDE = ['paintings/athens-wide.png', 'paintings/louvre-wide.png', 'paintings/neuschwanstein-wide.png'];
 
   function resetPlanState() {
+    savingPlan = null;
     planState.turn += 1;
     planState.text = '';
     planState.messages = [];
@@ -3955,6 +4086,8 @@
   }
 
   async function submitPlanAddressChoice() {
+    const session = state.session;
+    const turn = planState.turn;
     const choice = planState.addressChoice;
     const kind = planState.addressPrompt;
     if (!choice || !kind || planState.busy) return;
@@ -4018,6 +4151,7 @@
 
     if (address && !same) {
       await recordPlanOrigin(address, choice.type === 'new' && choice.addToFrequent);
+      if (session !== state.session || turn !== planState.turn) return;
     }
 
     const name = address ? originLabel(address) : t('plan.addrOptSkip');
@@ -4109,18 +4243,19 @@
     runChatTurn();
   }
 
-  function timeChoiceMarkup(kind) {
-    const isDate = kind.endsWith('-date');
-    const choice = planState.timeChoice || {};
-    // 用户已答过该问题时，用之前的回答预置；显式切换则以切换为准
-    const storedMode = stored
-      ? (stored.uncertain ? 'uncertain' : (!isDate && stored.allDay) ? 'all-day' : 'range')
-      : 'range';
-    const mode = choice.mode || storedMode;
+  function timeChoiceState(kind) {
     const stored = kind === 'depart-date' ? planState.departDateRange
       : kind === 'depart-time' ? planState.departTimeRange
       : kind === 'return-date' ? planState.returnDateRange
       : planState.returnTimeRange;
+    const choice = planState.timeChoice || {};
+    const mode = choice.mode || (stored?.uncertain ? 'uncertain' : stored?.allDay ? 'all-day' : 'range');
+    return { stored, choice, mode };
+  }
+
+  function timeChoiceMarkup(kind) {
+    const isDate = kind.endsWith('-date');
+    const { stored, choice, mode } = timeChoiceState(kind);
     const dateRange = kind === 'depart-time' ? planState.departDateRange : planState.returnDateRange;
     const firstDay = dateRange && !dateRange.uncertain ? (dateRange.start || '') : '';
     const lastDay = dateRange && !dateRange.uncertain ? (dateRange.end || dateRange.start || '') : '';
@@ -4223,15 +4358,7 @@
   /** Validate one time-range panel submission. */
   function readTimeChoice(kind, val) {
     const isDate = kind.endsWith('-date');
-    const stored = kind === 'depart-date' ? planState.departDateRange
-      : kind === 'depart-time' ? planState.departTimeRange
-      : kind === 'return-date' ? planState.returnDateRange
-      : planState.returnTimeRange;
-    // 与 timeChoiceMarkup 一致：未显式切换时用之前的回答
-    const storedMode = stored
-      ? (stored.uncertain ? 'uncertain' : (!isDate && stored.allDay) ? 'all-day' : 'range')
-      : 'range';
-    const mode = planState.timeChoice?.mode || storedMode;
+    const { mode } = timeChoiceState(kind);
     if (mode === 'uncertain') return { uncertain: true };
     if (!isDate && mode === 'all-day') return { allDay: true };
     if (isDate) {
@@ -4341,22 +4468,25 @@
     finishTimeFlow();
   }
 
-  /** Local drafts keep a plan alive when the user leaves the page. */
+  // The overlay reads a snapshot of committed drafts for the current account.
+  // Device-wide legacy drafts have no reliable owner. Leave them untouched.
+  let accountDrafts = [];
   function loadDrafts() {
-    try {
-      const raw = localStorage.getItem(STORAGE.drafts);
-      const list = raw ? JSON.parse(raw) : [];
-      return Array.isArray(list) ? list : [];
-    } catch {
-      return [];
-    }
+    return state.user ? accountDrafts : [];
   }
 
-  function saveDrafts(list) {
+  async function writeDraft(id, draft) {
+    if (!state.user) return false;
+    const session = state.session;
     try {
-      localStorage.setItem(STORAGE.drafts, JSON.stringify(list.slice(0, 20)));
+      const saved = await updateDraft(id, draft);
+      if (session !== state.session) return false;
+      accountDrafts = saved;
+      if (draftOverlayOpen) refreshDraftList();
+      return true;
     } catch {
-      // Private mode or a full quota should not break the page.
+      if (session === state.session) toast(t('plan.draftSaveFailed'), 'error');
+      return false;
     }
   }
 
@@ -4412,15 +4542,23 @@
       returnDateRange: planState.returnDateRange,
       returnTimeRange: planState.returnTimeRange,
     };
-    const list = loadDrafts().filter((entry) => entry.id !== draft.id);
-    list.unshift(draft);
-    saveDrafts(list);
-    return draft;
+    return writeDraft(draft.id, draft);
   }
 
-  function removeDraft(id) {
-    if (!id) return;
-    saveDrafts(loadDrafts().filter((entry) => entry.id !== id));
+  async function removeDraft(id) {
+    if (!id) return true;
+    // Invalidate the turn before starting the delete transaction. A reply
+    // arriving while it commits must not queue a new autosave afterwards.
+    if (id === planState.draftId) {
+      planState.turn += 1;
+      planState.busy = false;
+    }
+    const removed = await writeDraft(id, null);
+    if (removed && planStateSnapshot?.draftId === id) {
+      planStateSnapshot = null;
+      planAddressRequest = null;
+    }
+    return removed;
   }
 
   /** 草稿按创建时间排序，最新的紧挨着加号、依次向上排列。 */
@@ -4523,7 +4661,8 @@
 
       const items = plan.items || [];
       const firstDepart = items.map((i) => i?.departTime).filter(Boolean).sort()[0] || '';
-      const lastReturn = items.map((i) => i?.returnTime).filter(Boolean).sort().at(-1) || '';
+      const returns = items.map((i) => i?.returnTime).filter(Boolean).sort();
+      const lastReturn = returns[returns.length - 1] || '';
 
       const departure = summarySection('depart', plan.departAddress, plan.departDateRange, plan.departTimeRange, firstDepart, '');
       const ret = summarySection('return', plan.returnAddress, plan.returnDateRange, plan.returnTimeRange, '', lastReturn);
@@ -4543,6 +4682,9 @@
     }
 
     function summaryTimeInfo(dateRange, timeRange, itemStart, itemEnd, kind) {
+      if (dateRange?.uncertain || timeRange?.uncertain || timeRange?.allDay) {
+        return { kind: 'single', value: selectedTimeText(plan, kind) };
+      }
       const locale = I18N[getLocale()].dateLocale;
       const prefs = getRegionPrefs();
       const fmtSingle = (day, time) => {
@@ -4878,12 +5020,14 @@
 
   async function runChatTurn() {
     const turn = planState.turn;
+    const session = state.session;
     // AI needs the server; check first so the bubbles do not spin for 90s.
     if (!(await ensureServer())) {
       finishChatTurn({ error: t('offline.error') }, turn);
       return;
     }
 
+    if (session !== state.session || turn !== planState.turn) return;
     const history = planState.messages
       .filter((message) => !message.error && (message.role === 'user' || message.role === 'assistant'))
       .slice(-20)
@@ -4909,6 +5053,7 @@
       }),
     ]);
 
+    if (session !== state.session || turn !== planState.turn) return;
     const changes = {};
     if (chatResult.status === 'fulfilled') {
       const reply = String(chatResult.value?.content ?? '').trim();
@@ -4958,28 +5103,49 @@
   }
 
   /** Persist the current chat and plan back to its draft without leaving the page. */
-  function savePlanAsDraft() {
+  async function savePlanAsDraft() {
     if (!planState.messages.length && !planState.items.length) {
       toast(t('plan.noContent'), 'error');
       return;
     }
-    storeDraft();
-    toast(t('plan.draftSavedToast'));
+    const current = currentPage();
+    if (await storeDraft() && current()) toast(t('plan.draftSavedToast'));
   }
 
   /** Save the extracted plan as a real journey in this device's IndexedDB. */
   async function savePlanAsJourney() {
+    const session = state.session;
+    const current = currentPage();
+    const draftId = planState.draftId;
+    const turn = planState.turn;
+    const title = planState.title;
     const items = Array.isArray(planState.items) ? planState.items : [];
     const name = planTitle().trim().slice(0, 80);
     if (!name) {
       toast(t('new.errName'), 'error');
       return;
     }
+    const plan = {
+      items,
+      departAddress: planState.departAddress,
+      returnAddress: planState.returnAddress,
+      departDateRange: planState.departDateRange,
+      departTimeRange: planState.departTimeRange,
+      returnDateRange: planState.returnDateRange,
+      returnTimeRange: planState.returnTimeRange,
+    };
     const description = items
-      .map((item) => [item?.destination, item?.departTime, item?.returnTime].filter(Boolean).join(' · '))
+      .map((item, index) => [
+        item?.destination,
+        (index === 0 && selectedTimeText(plan, 'depart')) || item?.departTime,
+        (index === items.length - 1 && selectedTimeText(plan, 'return')) || item?.returnTime,
+      ].filter(Boolean).join(' · '))
       .filter(Boolean)
       .join('；');
     const button = document.querySelector('[data-action="plan-save"]');
+    // AI can replace the save button while the original write is pending.
+    if (savingPlan || button?.disabled) return;
+    savingPlan = plan;
     setBusy(button, true, t('busy.sending'));
     try {
       const { journey } = await api('/api/journeys', {
@@ -4987,15 +5153,25 @@
         body: {
           name,
           description: description || planState.text,
-          plan: { items, departAddress: planState.departAddress, returnAddress: planState.returnAddress },
+          plan,
         },
       });
-      removeDraft(planState.draftId);
-      toast(t('plan.savedToast'));
+      if (session !== state.session) return;
+      if (draftId === planState.draftId && (turn !== planState.turn || title !== planState.title)) {
+        // Keep newer edits in the draft, independently of the saved snapshot.
+        setBusy(button, false);
+        return;
+      }
+      const removed = await removeDraft(draftId);
+      if (!current() || draftId !== planState.draftId) return;
+      if (removed) toast(t('plan.savedToast'));
       navigate(`#/journey/${journey.id}`);
     } catch (error) {
-      toast(error.message, 'error');
+      if (!current()) return;
+      toast(error instanceof ApiError ? error.message : t('api.localWriteFailed'), 'error');
       setBusy(button, false);
+    } finally {
+      if (savingPlan === plan) savingPlan = null;
     }
   }
 
@@ -5005,20 +5181,22 @@
       return;
     }
     hideError(errorId);
+    const current = currentPage();
     button.disabled = true;
     const idle = button.textContent;
     button.textContent = t('ai.busy');
     try {
-      if (!(await ensureServer())) return;
+      if (!(await ensureServer()) || !current() || !button.isConnected) return;
       const data = await api('/api/ai/journey-description', {
         method: 'POST',
         body: { name: String(name).trim(), locale: getLocale() },
         timeout: 90000,
       });
+      if (!current() || !button.isConnected) return;
       textarea.value = data.description;
       toast(data.mock ? t('ai.mock') : t('ai.done'));
     } catch (error) {
-      showError(errorId, error.message);
+      if (current() && button.isConnected) showError(errorId, error.message);
     } finally {
       button.disabled = false;
       button.textContent = idle;
@@ -5463,17 +5641,19 @@
   }
 
   async function loadJourneyById(id) {
-    if (!id) return null;
+    if (id == null || id === '') return pickTrip(state.journeys.filter((j) => !j.deleted_at)).journey;
     try {
       const { journey } = await api(`/api/journeys/${id}`);
       return journey || null;
     } catch {
-      return (state.journeys || []).find((j) => String(j.id) === String(id)) || null;
+      return null;
     }
   }
 
   async function renderBorderCheck(id) {
-    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    const current = currentPage();
+    const journey = await loadJourneyById(id);
+    if (!current()) return;
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('trip.borderCheckTitle'), back: true })}
@@ -5500,7 +5680,9 @@
   }
 
   async function renderTripLuggage(id) {
-    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    const current = currentPage();
+    const journey = await loadJourneyById(id);
+    if (!current()) return;
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('trip.luggageTitle'), back: true })}
@@ -5518,7 +5700,9 @@
   }
 
   async function renderTripShare(id) {
-    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
+    const current = currentPage();
+    const journey = await loadJourneyById(id);
+    if (!current()) return;
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('trip.shareTitle'), back: true })}
@@ -5536,9 +5720,12 @@
   }
 
   async function renderTripNotes(id) {
-    const journey = await loadJourneyById(id) || (pickTrip(state.journeys || []).journey);
-    const key = journey ? `trip-notes:${journey.id}` : 'trip-notes:none';
-    const saved = localStorage.getItem(key) || journey?.description || '';
+    const current = currentPage();
+    const journey = await loadJourneyById(id);
+    if (!current()) return;
+    // Older versions also kept an unowned, device-wide copy. The description
+    // in this account's journey is the authoritative copy.
+    const saved = journey?.description || '';
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('trip.notesTitle'), back: true })}
@@ -5553,20 +5740,21 @@
         </main>
       </div>`;
     document.getElementById('trip-notes-save')?.addEventListener('click', async () => {
-      if (!journey) return;
+      if (!journey || !current()) return;
       const val = document.getElementById('trip-notes-text')?.value || '';
-      localStorage.setItem(key, val);
       try {
-        await api(`/api/journeys/${journey.id}`, { method: 'PUT', body: { name: journey.name, description: val, plan: journey.plan || null } });
+        await api(`/api/journeys/${journey.id}`, { method: 'PUT', body: { description: val } });
+        if (!current()) return;
         journey.description = val;
         toast(t('trip.notesSaved'));
       } catch (error) {
-        toast(error.message, 'error');
+        if (current()) toast(error.message, 'error');
       }
     });
   }
 
   async function renderRecycleBin() {
+    const current = currentPage();
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('trip.recycleBin'), back: true })}
@@ -5576,9 +5764,12 @@
             <div class="skeleton-card"></div>
           </div>
         </main>
+        <div id="delete-confirm" class="inline-confirm-host" hidden></div>
       </div>`;
+    renderInlineConfirm();
     try {
       const { journeys } = await api('/api/journeys?deletedOnly=1');
+      if (!current()) return;
       state.recycleJourneys = journeys;
       const list = document.getElementById('recycle-list');
       if (!list) return;
@@ -5604,12 +5795,14 @@
           </div>
         </div>`).join('');
     } catch (error) {
+      if (!current()) return;
       const list = document.getElementById('recycle-list');
       if (list) list.innerHTML = `<div class="empty"><p>${esc(error.message)}</p></div>`;
     }
   }
 
   function renderJourneys() {
+    const current = currentPage();
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('journeys.title'), back: true })}
@@ -5628,6 +5821,7 @@
 
     api('/api/journeys')
       .then(({ journeys }) => {
+        if (!current()) return;
         state.journeys = journeys;
         const list = document.getElementById('journey-list');
         const summary = document.getElementById('journey-summary');
@@ -5648,6 +5842,7 @@
         });
       })
       .catch((error) => {
+        if (!current()) return;
         const list = document.getElementById('journey-list');
         const summary = document.getElementById('journey-summary');
         if (summary) summary.textContent = t('journeys.loadFailed');
@@ -5667,7 +5862,8 @@
     const destinations = plan
       ? plan.items.map((item) => item.destination).join(' · ')
       : '';
-    const when = journey.depart_time ? fmtDate(journey.depart_time) : fmtDay(journey.updated_at);
+    const when = selectedTimeText(journey.plan, 'depart')
+      || (journey.depart_time ? fmtDate(journey.depart_time) : fmtDay(journey.updated_at));
     return `
       <button class="journey-card" data-journey-id="${esc(journey.id)}">
         <span class="journey-top">
@@ -5718,6 +5914,7 @@
 
   /** 回忆页：挑一段走过的行程，给它添上照片、视频和文字。 */
   function renderMemories() {
+    const current = currentPage();
     app.innerHTML = `
       <div class="screen">
         <main class="page has-nav">
@@ -5732,6 +5929,7 @@
 
     Promise.all([api('/api/journeys'), api('/api/memories')])
       .then(([{ journeys }, { memories, counts }]) => {
+        if (!current()) return;
         state.journeys = journeys;
         const list = document.getElementById('memory-list');
         if (!list) return;
@@ -5746,7 +5944,7 @@
         }
         const thumbsByJourney = new Map();
         for (const memory of memories) {
-          if (!memory.journeyId) continue;
+          if (memory.journeyId == null) continue;
           const key = String(memory.journeyId);
           if (!thumbsByJourney.has(key)) thumbsByJourney.set(key, []);
           const bucket = thumbsByJourney.get(key);
@@ -5778,6 +5976,7 @@
         });
       })
       .catch((error) => {
+        if (!current()) return;
         const list = document.getElementById('memory-list');
         if (list) {
           list.innerHTML = `
@@ -5828,6 +6027,7 @@
   /** 某段行程的回忆详情：写回忆、放照片、生成旅行回忆。 */
   function renderMemoryDetail(id) {
     state.memoryJourneyId = id;
+    const current = currentPage();
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('memories.title'), back: true })}
@@ -5838,10 +6038,10 @@
       </div>`;
     renderInlineConfirm();
 
-    Promise.all([api(`/api/journeys/${id}`), api(`/api/memories?journeyId=${id}`)])
+    const page = document.getElementById('memory-detail');
+    return Promise.all([api(`/api/journeys/${id}`), api(`/api/memories?journeyId=${id}`)])
       .then(([{ journey }, { memories }]) => {
-        const page = document.getElementById('memory-detail');
-        if (!page) return;
+        if (!current() || !page.isConnected) return;
         page.innerHTML = `
           <p class="eyebrow">${esc(journeyRange(journey).depart ? fmtDay(journeyRange(journey).depart) : '')}</p>
           <h1 class="page-title">${esc(journey.name)}</h1>
@@ -5902,8 +6102,7 @@
         });
       })
       .catch((error) => {
-        const page = document.getElementById('memory-detail');
-        if (page) {
+        if (current() && page.isConnected) {
           page.innerHTML = `
             <div class="empty">
               <p>${esc(error.message)}</p>
@@ -5913,50 +6112,99 @@
       });
   }
 
-  /** 保存一条回忆：先建文字，再一张一张上传照片 / 视频。 */
+  // Keep retry state on the current composer only. A retry appends failed
+  // files to the existing memory and never writes its note a second time.
+  const memoryRetries = new WeakMap();
+
+  // A fresh file picker returns new File objects. Compare bytes only for
+  // matching names and sizes on retry, without buffering a whole video.
+  async function sameMemoryFile(a, b) {
+    if (a === b) return true;
+    if (a.name !== b.name || a.size !== b.size || a.type !== b.type) return false;
+    const chunk = 1024 * 1024;
+    for (let offset = 0; offset < a.size; offset += chunk) {
+      const [left, right] = await Promise.all([a, b].map(file => file.slice(offset, offset + chunk).arrayBuffer()));
+      const bytes = new Uint8Array(left);
+      const other = new Uint8Array(right);
+      for (let i = 0; i < bytes.length; i++) if (bytes[i] !== other[i]) return false;
+    }
+    return true;
+  }
+
   async function saveMemory() {
     const journeyId = state.memoryJourneyId;
     const noteInput = document.getElementById('memory-note');
     const fileInput = document.getElementById('memory-files');
-    const compressInput = document.getElementById('memory-compress');
     const button = document.querySelector('[data-action="memory-save"]');
-    const note = noteInput ? noteInput.value.trim() : '';
-    const files = fileInput ? [...(fileInput.files || [])] : [];
-    const compressPhotos = compressInput ? compressInput.checked : true;
-    if (!journeyId) return;
+    if (journeyId == null || !button || button.disabled || !fileInput) return;
+    const current = currentPage();
+    const note = noteInput.value.trim();
+    const retry = memoryRetries.get(fileInput);
+    const saved = retry?.saved || [];
+    const previousFiles = saved.slice();
+    const files = [...fileInput.files];
+    const compress = document.getElementById('memory-compress')?.checked;
     if (!note && !files.length) {
       toast(t('memories.needContent'), 'error');
       return;
     }
+
     setBusy(button, true, t('busy.saving'));
+    let memoryId = retry?.id;
+    let savedNote = retry?.note ?? '';
+    let failed = 0;
     try {
-      const { memory } = await api('/api/memories', {
-        method: 'POST',
-        body: { journeyId: Number(journeyId), note },
-      });
-      let failed = 0;
+      if (note && memoryId == null) {
+        const { memory } = await api('/api/memories', { method: 'POST', body: { journeyId, note } });
+        memoryId = memory.id;
+        savedNote = note;
+      }
       for (const file of files) {
         try {
-          let payload = file;
-          if (compressPhotos && window.RedPandaMedia?.compressImageBlob) {
-            const processed = await window.RedPandaMedia.compressImageBlob(file);
-            payload = processed.blob;
+          let index = previousFiles.indexOf(file);
+          for (let i = 0; index < 0 && i < previousFiles.length; i++) {
+            if (await sameMemoryFile(previousFiles[i], file)) index = i;
           }
-          await api(`/api/memories/${memory.id}/media`, {
-            method: 'POST',
-            raw: true,
-            contentType: payload.type || file.type || 'application/octet-stream',
-            body: payload,
-            timeout: 120000,
-          });
+          if (!current() || !button.isConnected) return;
+          if (index >= 0) {
+            previousFiles.splice(index, 1);
+            continue;
+          }
+          const blob = compress && window.RedPandaMedia?.compressImageBlob
+            ? (await window.RedPandaMedia.compressImageBlob(file)).blob : file;
+          if (!current() || !button.isConnected) return;
+          if (!(blob instanceof Blob) || !blob.size) throw new Error(t('api.memoryEmpty'));
+          if (memoryId == null) {
+            // Persist a media-only memory and its first attachment atomically.
+            const { memory } = await api('/api/memories', { method: 'POST', body: { journeyId, blob } });
+            memoryId = memory.id;
+          } else {
+            await api(`/api/memories/${memoryId}/media`, { method: 'POST', body: blob });
+          }
+          saved.push(file);
         } catch {
-          failed += 1;
+          if (!current() || !button.isConnected) return;
+          failed++;
         }
       }
-      toast(failed ? t('memories.uploadFailed') : t('memories.savedToast'), failed ? 'error' : 'info');
-      renderMemoryDetail(journeyId);
+      if (!current() || !button.isConnected) return;
+      if (memoryId != null && note !== savedNote && (note || saved.length)) {
+        // Preserve attachment progress even if updating an edited note fails.
+        memoryRetries.set(fileInput, { id: memoryId, note: savedNote, saved });
+        await api(`/api/memories/${memoryId}`, { method: 'PUT', body: { note } });
+        if (!current() || !button.isConnected) return;
+        savedNote = note;
+      }
+      if (failed) {
+        memoryRetries.set(fileInput, { id: memoryId, note: savedNote, saved });
+        toast(t('memories.uploadFailed'), 'error');
+        return;
+      }
+      toast(t('memories.savedToast'));
+      await renderMemoryDetail(journeyId);
     } catch (error) {
-      toast(error.message, 'error');
+      if (current()) toast(error instanceof ApiError ? error.message : t('api.localWriteFailed'), 'error');
+    } finally {
       setBusy(button, false);
     }
   }
@@ -5964,44 +6212,69 @@
   /** 让 AI 把这段行程的回忆写成一段话。 */
   async function generateRecap() {
     const journeyId = state.memoryJourneyId;
+    const current = currentPage();
     const button = document.querySelector('[data-action="memory-recap"]');
-    if (!journeyId) return;
+    if (journeyId == null || !button || button.disabled) return;
     setBusy(button, true, t('memories.generating'));
     try {
-      const journey = (await storeAll('journeys')).find(item=>String(item.id)===String(journeyId));
-      const memories = (await storeAll('memories')).filter(item=>String(item.journeyId)===String(journeyId));
-      const media = memories.flatMap(item=>item.media||[]);
-      if (!(await ensureServer())) return;
+      const [{ journey }, records] = await Promise.all([api(`/api/journeys/${journeyId}`), storeAll('memories')]);
+      const memories = records.filter((item) => item.journeyId != null && String(item.journeyId) === String(journey.id));
+      const media = memories.flatMap((item) => item.media || []);
+      if (!current() || !(await ensureServer()) || !current() || !button.isConnected) return;
       const data = await api('/api/ai/memory-recap', {
         method: 'POST',
-        body: { journeyId: Number(journeyId), locale: getLocale(), context: { journeyName:journey?.name||'', destination:journeyDestinations(journey||{}), departTime:journeyRange(journey||{}).depart||'', returnTime:journeyRange(journey||{}).ret||'', photos:media.filter(x=>x.kind==='image').length, videos:media.filter(x=>x.kind==='video').length, notes:memories.map(x=>x.note).filter(Boolean) } },
+        body: {
+          journeyId: journey.id,
+          locale: getLocale(),
+          context: {
+            journeyName: journey.name,
+            destination: journeyDestinations(journey),
+            departTime: journeyRange(journey).depart,
+            returnTime: journeyRange(journey).ret,
+            photos: media.filter(x => x.kind === 'image').length,
+            videos: media.filter(x => x.kind === 'video').length,
+            notes: memories.map(x => x.note).filter(Boolean),
+          },
+        },
         timeout: 90000,
       });
+      if (!current() || !button.isConnected) return;
       const section = document.getElementById('memory-recap');
       const text = document.getElementById('memory-recap-text');
       if (text) text.textContent = data.recap || '';
       if (section) section.hidden = false;
     } catch (error) {
-      toast(error.message, 'error');
+      if (current() && button.isConnected) toast(error.message, 'error');
     } finally {
       setBusy(button, false);
     }
   }
 
   function deleteMemory(id) {
+    const current = currentPage();
     showInlineConfirm(() => t('memories.deleteConfirm'), async () => {
       try {
         await api(`/api/memories/${id}`, { method: 'DELETE' });
+        if (!current()) return;
         toast(t('memories.deletedToast'));
         renderMemoryDetail(state.memoryJourneyId);
       } catch (error) {
-        toast(error.message, 'error');
+        if (current()) toast(error.message, 'error');
       }
     });
   }
 
+  // Ignore work that finishes after navigation, re-render or account switch.
+  function currentPage() {
+    const session = state.session;
+    const hash = location.hash;
+    const revision = pageRevision;
+    return () => session === state.session && hash === location.hash && revision === pageRevision;
+  }
+
   function renderJourneyDetail(id, { edit = false } = {}) {
     state.currentJourneyId = id;
+    state.currentJourney = null;
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('detail.topbar'), back: true })}
@@ -6010,13 +6283,17 @@
         </main>
       </div>`;
 
-    api(`/api/journeys/${id}`)
+    const current = currentPage();
+    const screen = app.firstElementChild;
+    return api(`/api/journeys/${id}`)
       .then(({ journey }) => {
+        if (!current() || !screen.isConnected || state.currentJourneyId !== id) return;
         state.currentJourney = journey;
         if (edit) renderJourneyEdit(journey);
         else renderJourneyView(journey);
       })
       .catch((error) => {
+        if (!current() || !screen.isConnected || state.currentJourneyId !== id) return;
         app.innerHTML = `
           <div class="screen">
             ${topbar({ title: t('detail.topbar'), back: true })}
@@ -6031,8 +6308,11 @@
   }
 
   function renderJourneyView(journey) {
-    const hasPlan = Boolean(journey.plan && (journey.plan.items?.length || journey.plan.departAddress || journey.plan.returnAddress));
+    const depart = selectedTimeText(journey.plan, 'depart');
+    const ret = selectedTimeText(journey.plan, 'return');
+    const hasPlan = Boolean(journey.plan && (journey.plan.items?.length || journey.plan.departAddress || journey.plan.returnAddress || depart || ret));
     const plan = hasPlan ? journey.plan : null;
+    const rows = plan?.items?.length ? plan.items : depart || ret ? [{ destination: '' }] : [];
     app.innerHTML = `
       <div class="screen">
         ${topbar({
@@ -6055,13 +6335,13 @@
               </tr>
             </thead>
             <tbody>
-              ${(plan.items || [])
+              ${rows
                 .map(
-                  (item) => `
+                  (item, index) => `
                 <tr>
                   <td>${esc(item.destination)}</td>
-                  <td>${esc(fmtDate(item.departTime))}</td>
-                  <td>${esc(fmtDate(item.returnTime))}</td>
+                  <td>${esc((index === 0 && depart) || fmtDate(item.departTime))}</td>
+                  <td>${esc((index === rows.length - 1 && ret) || fmtDate(item.returnTime))}</td>
                 </tr>`,
                 )
                 .join('')}
@@ -6094,6 +6374,7 @@
   }
 
   function renderJourneyEdit(journey) {
+    const current = currentPage();
     app.innerHTML = `
       <div class="screen">
         ${topbar({ title: t('edit.title'), back: true })}
@@ -6147,10 +6428,12 @@
           method: 'PUT',
           body: { name, description: descInput.value.trim() },
         });
+        if (!current() || !form.isConnected) return;
         state.currentJourney = updated;
         toast(t('journey.savedToast'));
         renderJourneyView(updated);
       } catch (error) {
+        if (!current() || !form.isConnected) return;
         showError('edit-error', error.message);
         setBusy(button, false);
       }
@@ -6257,6 +6540,7 @@
   }
 
   function renderMe() {
+    const session = state.session;
     const places = (state.journeys || []).filter((journey) => journey.destination || journey.name);
     const displayName = state.user?.displayName || state.user?.email?.split('@')[0] || t('nav.me');
     const quickIcon = (name) => {
@@ -6304,11 +6588,13 @@
         input.disabled = true;
         try {
           const result = await api('/api/me/profile', { method: 'PUT', body: { displayName: nextName } });
+          if (session !== state.session) return;
           state.user = { ...state.user, displayName: result.displayName };
           cacheUser(state.user);
           restoreName(result.displayName);
           toast(t('me.nicknameSaved'));
         } catch (error) {
+          if (session !== state.session || !input.isConnected) return;
           saving = false;
           input.disabled = false;
           toast(error.message, 'error');
@@ -6324,6 +6610,7 @@
     });
 
     api('/api/journeys').then(({ journeys }) => {
+      if (session !== state.session) return;
       state.journeys = journeys;
       if (parseRoute().name !== 'me') return;
       const count = document.getElementById('footprint-count');
@@ -6336,19 +6623,22 @@
 
   async function refreshAccountSettings({ notify = false } = {}) {
     if (!state.token || !state.server) throw new Error(t('api.noServer'));
+    const session = state.session;
     const { user: serverUser } = await api('/api/me');
-    const user = await hydrateClientProfile(serverUser);
     const previous = state.user || {};
-    const changed = ['email', 'pendingEmail', 'pendingEmailExpiresAt', 'pendingResetExpiresAt', 'displayName'].some((key) => (previous[key] || null) !== (user[key] || null));
+    const user = await hydrateAccount(serverUser);
+    const changed = session !== state.session || ['email', 'pendingEmail', 'pendingEmailExpiresAt', 'pendingResetExpiresAt', 'displayName'].some((key) => (previous[key] || null) !== (user[key] || null));
     state.user = user;
     cacheUser(user);
     const route = parseRoute();
-    if (changed && route.name === 'settings' && route.section === 'account-security') renderSettings({ refreshProfile: false });
+    if (session !== state.session) render();
+    else if (changed && route.name === 'settings' && route.section === 'account-security') renderSettings({ refreshProfile: false });
     if (notify) toast(changed ? t('account.updated') : t('account.upToDate'));
     return changed;
   }
 
   function bindAccountPullRefresh() {
+    const session = state.session;
     const page = document.querySelector('.account-security-page');
     const status = document.getElementById('account-refresh-status');
     if (!page || !status) return;
@@ -6381,7 +6671,7 @@
       status.hidden = false;
       status.textContent = t('account.refreshing');
       try { await refreshAccountSettings({ notify: true }); }
-      catch (error) { toast(error.message, 'error'); }
+      catch (error) { if (session === state.session && status.isConnected) toast(error.message, 'error'); }
       if (status.isConnected) { status.textContent = t('account.refreshed'); setTimeout(() => { if (status.isConnected) status.hidden = true; }, 900); }
     };
     page.addEventListener('touchend', finish, { passive: true });
@@ -6403,6 +6693,7 @@
   }
 
   function renderSettings({ publicView = false, refreshProfile = true } = {}) {
+    const session = state.session;
     const route = parseRoute();
     const section = route.section || '';
     if (section === 'data') { navigate('#/database'); return; }
@@ -6514,6 +6805,7 @@
     } catch {
       documentsState = emptyDocuments();
     }
+    if (session !== state.session) return;
     documentsLoaded = true;
     renderDocumentsRoute();
   }
@@ -6916,11 +7208,12 @@
     documentsState = { version: 2, items };
     try {
       await api('/api/me/documents', { method: 'PUT', body: { documents: documentsState } });
+      if (!settingsActive()) return;
       toast(t('docs.savedToast'));
       replaceHash('#/settings/documents');
       render();
     } catch (error) {
-      toast(error.message, 'error');
+      if (settingsActive()) toast(error.message, 'error');
     }
   }
 
@@ -6934,10 +7227,12 @@
         documentsState = { version: 2, items: previous.items.filter((entry) => entry.id !== id) };
         try {
           await api('/api/me/documents', { method: 'PUT', body: { documents: documentsState } });
+          if (!settingsActive()) return;
           toast(t('docs.deletedToast'));
           replaceHash('#/settings/documents');
           render();
         } catch (error) {
+          if (!settingsActive()) return;
           documentsState = previous;
           toast(error.message, 'error');
         }
@@ -7003,6 +7298,8 @@
         </main>
       </div>`;
 
+    const settingsScreen = app.firstElementChild;
+    const settingsActive = () => session === state.session && settingsScreen.isConnected;
     if (!publicView && section === 'documents') { renderDocumentsRoute(); loadDocuments(); }
 
     app.querySelectorAll('[data-dismiss-status]').forEach((button) => {
@@ -7024,13 +7321,16 @@
       if (!email) { showError('email-error', t('settings.errEmailEmpty')); return; }
       const button = emailForm.querySelector('button[type="submit"]'); setBusy(button, true, t('busy.sending'));
       try {
-        if (!(await ensureServer())) return;
+        if (!(await ensureServer()) || !settingsActive()) return;
         const result = await api('/api/me/email', { method: 'PUT', body: { email, locale: getLocale() } });
+        if (session !== state.session) return;
         state.user = { ...state.user, pendingEmail: result.pendingEmail || null, pendingEmailExpiresAt: result.pendingEmailExpiresAt || null };
-        cacheUser(state.user); emailForm.reset();
+        cacheUser(state.user);
+        if (!settingsActive()) return;
+        emailForm.reset();
         if (result.pendingEmail) { toast(t('settings.emailSentToast')); renderSettings(); }
         else { toast(t('settings.emailCancelledToast')); renderSettings(); }
-      } catch (error) { showError('email-error', error.message); }
+      } catch (error) { if (settingsActive()) showError('email-error', error.message); }
       finally { if (button.isConnected) setBusy(button, false); }
     });
 
@@ -7041,15 +7341,17 @@
       const scroll = captureScrollPosition();
       setBusy(resendEmailButton, true, t('pending.sending'));
       try {
-        if (!(await ensureServer())) return;
+        if (!(await ensureServer()) || !settingsActive()) return;
         const result = await api('/api/me/email', { method: 'PUT', body: { email, locale: getLocale() } });
+        if (session !== state.session) return;
         state.user = { ...state.user, pendingEmail: result.pendingEmail || null, pendingEmailExpiresAt: result.pendingEmailExpiresAt || null };
         cacheUser(state.user);
+        if (!settingsActive()) return;
         toast(t('settings.emailResentToast'));
         renderSettings();
         restoreScrollPosition(scroll);
       } catch (error) {
-        toast(error.message, 'error');
+        if (settingsActive()) toast(error.message, 'error');
       } finally {
         if (resendEmailButton.isConnected) setBusy(resendEmailButton, false);
       }
@@ -7059,7 +7361,8 @@
       const pendingEmail = state.user.pendingEmail;
       const pendingExpiresAt = Date.parse(state.user.pendingEmailExpiresAt);
       setTimeout(() => {
-        if (state.user?.pendingEmail !== pendingEmail || Date.now() < pendingExpiresAt) return;
+        if (session !== state.session || state.user?.pendingEmail !== pendingEmail ||
+            Date.parse(state.user.pendingEmailExpiresAt) !== pendingExpiresAt || Date.now() < pendingExpiresAt) return;
         state.user = { ...state.user, pendingEmail: null, pendingEmailExpiresAt: null };
         cacheUser(state.user);
         if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings();
@@ -7070,7 +7373,7 @@
       const resetExpiry = state.user.pendingResetExpiresAt;
       const resetExpiresAt = Date.parse(resetExpiry);
       setTimeout(() => {
-        if (state.user?.pendingResetExpiresAt !== resetExpiry || Date.now() < resetExpiresAt) return;
+        if (session !== state.session || state.user?.pendingResetExpiresAt !== resetExpiry || Date.now() < resetExpiresAt) return;
         state.user = { ...state.user, pendingResetExpiresAt: null };
         cacheUser(state.user);
         if (parseRoute().name === 'settings' && parseRoute().section === 'account-security') renderSettings();
@@ -7081,10 +7384,12 @@
     // 常用地址：列表 + 地图选点（仿微信发送位置）
     const currentOrigins = () => Array.isArray(state.user.usualOrigin) ? [...state.user.usualOrigin] : [];
     const saveOrigins = async (origins) => {
+      if (!settingsActive()) return;
       const result = await api('/api/me/usual-origin', { method: 'PUT', body: { origins } });
+      if (session !== state.session) return;
       state.user.usualOrigin = result.usualOrigin || origins;
-      localStorage.setItem(STORAGE.user, JSON.stringify(state.user));
-      renderOrigins();
+      cacheUser(state.user);
+      if (settingsActive()) renderOrigins();
     };
 
     let openOriginSwipeEl = null;
@@ -7190,7 +7495,7 @@
       const idx = Number(btn.dataset.originDelete);
       const origins = currentOrigins();
       origins.splice(idx, 1);
-      try { await saveOrigins(origins); } catch (err) { showError('origin-error', err.message); }
+      try { await saveOrigins(origins); } catch (err) { if (settingsActive()) showError('origin-error', err.message); }
     });
 
     const originSwipePoint = (event) => {
@@ -7602,7 +7907,7 @@
       try {
         await adapters[next].load();
       } catch (err) {
-        if (seq !== mapSwitchSeq) return;
+        if (!settingsActive() || seq !== mapSwitchSeq) return;
         switchingProvider = null;
         syncMapProviderButtons();
         const msg = pickerErrorMessage(err, 'settings.originMapLoadFailed');
@@ -7610,7 +7915,7 @@
         showPickerStatus(msg, true);
         return;
       }
-      if (seq !== mapSwitchSeq) return;
+      if (!settingsActive() || seq !== mapSwitchSeq) return;
       switchingProvider = null;
       syncMapProviderButtons();
       if (picker.hidden) { setMapStatus(''); return; }
@@ -7744,14 +8049,14 @@
     });
 
     async function fetchNearby(lat, lng) {
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      if (!settingsActive() || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
       const seq = ++nearbySeq;
       try {
         const [nearbyRes, reverseRes] = await Promise.allSettled([
           api('/api/me/usual-origin/nearby', { method: 'POST', body: { lat, lng, provider: currentMapProvider() } }),
           api('/api/me/usual-origin/reverse', { method: 'POST', body: { lat, lng, provider: currentMapProvider() } }),
         ]);
-        if (seq !== nearbySeq) return;
+        if (!settingsActive() || seq !== nearbySeq) return;
         if (nearbyRes.status === 'rejected' && reverseRes.status === 'rejected') {
           throw nearbyRes.reason || reverseRes.reason;
         }
@@ -7773,7 +8078,7 @@
         const list = [centerPoi, ...pois.filter(p => p && p.id !== '__center__')];
         renderPois(list, selectedPoi?.id || '__center__');
       } catch (err) {
-        if (seq !== nearbySeq) return;
+        if (!settingsActive() || seq !== nearbySeq) return;
         if (poisEl) poisEl.innerHTML = `<p class="form-error">${esc(err?.localized ? err.message : t('settings.originNearbyFailed'))}</p>`;
       }
     }
@@ -7799,10 +8104,12 @@
       locating = true;
       toast(t('settings.originLocating'));
       navigator.geolocation.getCurrentPosition((pos) => {
+        if (!settingsActive()) return;
         locating = false;
         setMyLocation(pos.coords.latitude, pos.coords.longitude);
         locateTo(pos.coords.latitude, pos.coords.longitude, 17);
       }, (err) => {
+        if (!settingsActive()) return;
         locating = false;
         if (currentPos) {
           locateTo(currentPos.lat, currentPos.lng, 17);
@@ -7840,7 +8147,7 @@
         showPickerStatus(msg, true);
         return;
       }
-      if (picker.hidden || switchingProvider || currentMapProvider() !== provider) return;
+      if (!settingsActive() || picker.hidden || switchingProvider || currentMapProvider() !== provider) return;
       try {
         setMapStatus('');
         showPickerStatus(t('settings.originNearbyLoading'));
@@ -7867,9 +8174,10 @@
       }
       try {
         await saveOrigins([...currentOrigins(), origin]);
+        if (!settingsActive()) return;
         toast(t('settings.originSaved'));
         closePicker();
-      } catch (err) { toast(err.message, 'error'); }
+      } catch (err) { if (settingsActive()) toast(err.message, 'error'); }
     }
     let lastPickerActionAt = 0;
     const handlePickerAction = (e) => {
@@ -7905,12 +8213,13 @@
       clearTimeout(searchInput._timer);
       if (!q) { if (searchResults) searchResults.hidden = true; return; }
       searchInput._timer = setTimeout(async () => {
+        if (!settingsActive() || seq !== searchSeq) return;
         try {
           const c = tmap && mapAdapter ? mapAdapter.center(tmap) : null;
           const body = { keyword: q, provider: currentMapProvider() };
           if (c) { body.lat = c.lat; body.lng = c.lng; }
           const data = await api('/api/me/usual-origin/search', { method: 'POST', body });
-          if (seq !== searchSeq) return;
+          if (!settingsActive() || seq !== searchSeq) return;
           const pois = Array.isArray(data.pois) ? data.pois : [];
           if (!searchResults) return;
           searchResults.innerHTML = pois.map((p, i) => `<button type="button" class="origin-poi" data-search-index="${i}"><div class="poi-main"><strong>${esc(p.name||'')}</strong><small>${esc(p.address||'')}</small></div></button>`).join('') || `<p class="origin-empty">${esc(t('settings.originNoSearchResults'))}</p>`;
@@ -7955,12 +8264,13 @@
             method: 'PUT',
             body: { currentPassword, newPassword },
           });
+          if (!settingsActive()) return;
           passwordForm.reset();
           ok.textContent = t('settings.updatedOk');
           ok.hidden = false;
           toast(t('settings.updatedToast'));
         } catch (error) {
-          showError('password-error', error.message);
+          if (settingsActive()) showError('password-error', error.message);
         } finally {
           setBusy(button, false);
         }
@@ -7978,18 +8288,20 @@
         const scroll = captureScrollPosition();
         setBusy(resetPasswordButton, true, t('forgot.sending'));
         try {
-          if (!(await ensureServer())) { setBusy(button, false); return; }
+          if (!(await ensureServer()) || !settingsActive()) return;
           const result = await api('/api/me/password-reset', {
             method: 'POST',
             body: { locale: getLocale() },
           });
+          if (session !== state.session) return;
           state.user = { ...state.user, pendingResetExpiresAt: result.pendingResetExpiresAt };
           cacheUser(state.user);
+          if (!settingsActive()) return;
           toast(t('forgot.sent'));
           renderSettings();
           restoreScrollPosition(scroll);
         } catch (error) {
-          toast(error.message, 'error');
+          if (settingsActive()) toast(error.message, 'error');
         } finally {
           if (resetPasswordButton.isConnected) setBusy(resetPasswordButton, false);
         }
@@ -8007,6 +8319,10 @@
     const server = state.server;
     clearToken();
     state.authTab = 'login';
+    historyDepth = 0;
+    history.replaceState(null, '', '#/login');
+    render();
+    toast(t('logout.toast'));
     if (token && server) {
       try {
         await fetch(`${server}/api/auth/logout`, {
@@ -8017,25 +8333,24 @@
         // Local logout still succeeds when offline.
       }
     }
-    toast(t('logout.toast'));
-    historyDepth = 0;
-    history.replaceState(null, '', '#/login');
-    render();
   }
 
   function deleteCurrentJourney() {
     const journey = state.currentJourney;
     if (!journey) return;
+    const current = currentPage();
     showInlineConfirm(
       () => t('journey.deleteConfirm', { name: journey.name }),
       async () => {
         try {
           await api(`/api/journeys/${journey.id}`, { method: 'DELETE' });
+          if (!current() || state.currentJourney !== journey) return;
+          state.journeys = state.journeys.filter((j) => j.id !== journey.id);
           toast(t('journey.deletedToast'));
           state.currentJourney = null;
           navigate('#/journeys');
         } catch (error) {
-          toast(error.message, 'error');
+          if (current()) toast(error.message, 'error');
         }
       },
     );
@@ -8115,11 +8430,13 @@
       return;
     }
     switch (target.dataset.action) {
-      case 'backup-export':
+      case 'backup-export': {
         if (backupExportInProgress) break;
+        const session = state.session;
         backupExportInProgress = true;
         exportBackup()
           .catch((error) => {
+            if (session !== state.session) return;
             if (isBackupCancelled(error)) {
               backupStatus(statusText('backup.exportCancelled'), null, 'pending');
               return;
@@ -8130,13 +8447,15 @@
           })
           .finally(() => { backupExportInProgress = false; });
         break;
+      }
       case 'import-review-confirm': {
         if (!pendingImport) break;
         const plan = pendingImport;
         renderImportReview(null);
         commitImport(plan)
-          .then(() => toast(t('backup.imported')))
+          .then(() => { if (plan.session === state.session) toast(t('backup.imported')); })
           .catch((error) => {
+            if (plan.session !== state.session) return;
             const message = () => t('backup.importFailedDetail', { message: backupErrorText(error, 'backup.importFailed') });
             backupStatus(message, null, 'error');
             toast(message(), 'error');
@@ -8153,7 +8472,7 @@
       case 'inline-confirm-yes': {
         const confirmation = pendingInlineConfirm;
         closeInlineConfirm();
-        confirmation?.onConfirm();
+        if (confirmation?.session === state.session && confirmation.hash === location.hash) confirmation.onConfirm();
         break;
       }
       case 'database-open':
@@ -8246,27 +8565,33 @@
       case 'recycle-restore': {
         const id = target.dataset.journeyId;
         if (!id) break;
+        closeInlineConfirm();
+        const current = currentPage();
         (async () => {
           try {
             await api(`/api/journeys/${id}`, { method: 'PUT', body: { __restore: true } });
+            if (!current()) return;
             toast(t('trip.restoredToast'));
             renderRecycleBin();
-          } catch (error) { toast(error.message, 'error'); }
+          } catch (error) { if (current()) toast(error.message, 'error'); }
         })();
         break;
       }
       case 'recycle-delete-forever': {
         const id = target.dataset.journeyId;
         const j = (state.recycleJourneys || []).find(x=>String(x.id)===String(id));
+        if (!j?.deleted_at) break;
+        const current = currentPage();
         const name = j?.name || '';
         showInlineConfirm(() => t('trip.deleteForeverConfirm', { name }), async () => {
           try {
             await api(`/api/journeys/${id}?force=1`, { method: 'DELETE' });
+            if (!current()) return;
             state.recycleJourneys = (state.recycleJourneys || []).filter(x=>String(x.id)!==String(id));
             state.journeys = (state.journeys || []).filter(x=>String(x.id)!==String(id));
             toast(t('trip.deletedForeverToast'));
             renderRecycleBin();
-          } catch (error) { toast(error.message, 'error'); }
+          } catch (error) { if (current()) toast(error.message, 'error'); }
         });
         break;
       }
@@ -8386,10 +8711,20 @@
           toast(t('plan.noDraft'));
           break;
         }
-        removeDraft(planState.draftId);
-        resetPlanState();
-        toast(t('plan.draftDeletedToast'));
-        renderNewJourney();
+        {
+          const id = planState.draftId;
+          const session = state.session;
+          removeDraft(id).then((removed) => {
+            if (session !== state.session || id !== planState.draftId) return;
+            if (!removed) {
+              if (currentRouteName === 'new') renderNewJourney();
+              return;
+            }
+            resetPlanState();
+            toast(t('plan.draftDeletedToast'));
+            if (currentRouteName === 'new') renderNewJourney();
+          });
+        }
         break;
       case 'plan-draft': {
         const draft = loadDrafts().find((entry) => entry.id === target.dataset.draftId);
@@ -8406,9 +8741,8 @@
         break;
       }
       case 'plan-draft-delete': {
-        removeDraft(target.dataset.draftId);
         expandedDraftId = null;
-        refreshDraftList();
+        removeDraft(target.dataset.draftId);
         break;
       }
       case 'cancel-edit':
@@ -8452,19 +8786,22 @@
       return;
     }
     if (importPreparing) return;
+    const session = state.session;
     importPreparing = true;
     try {
       renderImportReview(null);
       backupStatus(statusText('backup.selectedFileDetail', { file: file.name }));
       const plan = await prepareImport(file);
+      if (session !== state.session) return;
       renderImportReview(plan);
       backupStatus(statusText('backup.reviewReady'), 100, 'pending');
     } catch (error) {
+      if (session !== state.session) return;
       const message = () => t('backup.importFailedDetail', { message: backupErrorText(error, 'backup.invalidFile') });
       backupStatus(message, null, 'error');
       toast(message(), 'error');
     } finally {
-      importPreparing = false;
+      if (session === state.session) importPreparing = false;
     }
   });
 
@@ -8801,7 +9138,7 @@
 
     // The profile lives in IndexedDB, so it is available without the server.
     try {
-      if (state.user) state.user = await hydrateClientProfile(state.user);
+      if (state.user) state.user = await hydrateAccount(state.user);
     } catch { /* IndexedDB can be unavailable in restricted browser modes. */ }
 
     // Draw the first screen from local data right away. Waiting for the

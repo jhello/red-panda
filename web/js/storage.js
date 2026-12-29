@@ -27,7 +27,35 @@
     return address.name || address.address ? address : null;
   }
 
-  /** Mirror the server's normalization so local journeys keep the same shape. */
+  function normalizeRange(range, time, dates) {
+    if (!range || typeof range !== 'object') return null;
+    if (range.uncertain === true) return { uncertain: true };
+    if (time && range.allDay === true) return { allDay: true };
+    const { start, end = start } = range;
+    const valid = (v) => {
+      if (typeof v !== 'string') return false;
+      if (time) return /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+      return /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v))
+        && new Date(v).toISOString().slice(0, 10) === v;
+    };
+    if (!valid(start) || !valid(end)) return null;
+    if (end < start && (!time || (dates?.start && dates.start === dates.end))) return null;
+    return { start, end };
+  }
+
+  // A date range spans local calendar days. Keep "unknown" distinct from
+  // an unanswered question, which may still have a legacy/AI value.
+  function planBoundary(dates, times, fallback, edge) {
+    if (!dates && !times) return fallback;
+    if (dates?.uncertain) return '';
+    const day = dates?.[edge] || fallback.slice(0, 10);
+    if (!day) return '';
+    if (times?.uncertain) return day;
+    const time = times?.allDay ? (edge === 'start' ? '00:00' : '23:59')
+      : times?.[edge] || fallback.slice(11, 16);
+    return time ? `${day}T${time}` : day;
+  }
+
   function normalizeLocalPlan(value) {
     if (!value || typeof value !== 'object') return null;
     const rawItems = Array.isArray(value.items) ? value.items : Array.isArray(value) ? value : [];
@@ -44,13 +72,19 @@
     }
     const departAddress = normalizePlanAddress(value.departAddress);
     const returnAddress = normalizePlanAddress(value.returnAddress);
-    if (!items.length && !departAddress && !returnAddress) return null;
+    const departDateRange = normalizeRange(value.departDateRange, false);
+    const returnDateRange = normalizeRange(value.returnDateRange, false);
+    const departTimeRange = normalizeRange(value.departTimeRange, true, departDateRange);
+    const returnTimeRange = normalizeRange(value.returnTimeRange, true, returnDateRange);
+    if (!items.length && !departAddress && !returnAddress
+        && !departDateRange && !returnDateRange && !departTimeRange && !returnTimeRange) return null;
     const departs = items.map((item) => item.departTime).filter(Boolean).sort();
     const returns = items.map((item) => item.returnTime).filter(Boolean).sort();
     return {
       items,
-      departTime: departs[0] ?? '',
-      returnTime: returns.at(-1) ?? '',
+      departTime: planBoundary(departDateRange, departTimeRange, departs[0] || '', 'start'),
+      returnTime: planBoundary(returnDateRange, returnTimeRange, returns[returns.length - 1] || '', 'end'),
+      departDateRange, departTimeRange, returnDateRange, returnTimeRange,
       departAddress,
       returnAddress,
     };
@@ -75,7 +109,8 @@
   }
 
   function buildLocalJourney(body, base = {}, options = {}) {
-    const plan = body.plan === undefined ? (base.plan || null) : normalizeLocalPlan(body.plan);
+    const keepPlan = body.plan === undefined;
+    const plan = keepPlan ? (base.plan || null) : normalizeLocalPlan(body.plan);
     const now = options.now || new Date().toISOString();
     return {
       ...base,
@@ -83,8 +118,8 @@
       name: body.name ?? base.name ?? '',
       description: body.description ?? base.description ?? '',
       plan,
-      depart_time: plan?.departTime || '',
-      return_time: plan?.returnTime || '',
+      depart_time: (keepPlan ? base.depart_time : null) ?? plan?.departTime ?? '',
+      return_time: (keepPlan ? base.return_time : null) ?? plan?.returnTime ?? '',
       created_at: base.created_at || now,
       updated_at: now,
     };
@@ -97,7 +132,7 @@
    */
   const REGION_FIELDS = ['dateFormat', 'timeFormat', 'currency', 'groupSeparator', 'decimalSeparator'];
 
-  function createLocalStorage({ getUser, getLocale, applySavedLocale, applySavedRegion, t, ApiError }) {
+  function createLocalStorage({ getUser, getSession, getLocale, applySavedLocale, applySavedRegion, t, ApiError }) {
     const localDbCache = new Map();
     const mediaObjectUrls = new Map();
 
@@ -142,7 +177,7 @@
      * a second account cannot pick up the same data.
      */
     async function importLegacyLocalDb(targetDb) {
-      if (!indexedDB.databases || localDbName() === LOCAL_DB) return;
+      if (!indexedDB.databases || targetDb.name === LOCAL_DB) return;
       let names = [];
       try {
         names = (await indexedDB.databases()).map((item) => item.name);
@@ -185,7 +220,7 @@
           tx.onerror = () => reject(tx.error);
         });
         await writeDbStore(source, 'settings', [
-          { id: 'legacy-claimed', by: localDbName(), at: new Date().toISOString() },
+          { id: 'legacy-claimed', by: targetDb.name, at: new Date().toISOString() },
         ]);
       } catch {
         // Keep the old database untouched if any part of the copy fails.
@@ -206,62 +241,136 @@
           })(),
         );
       }
-      return localDbCache.get(name);
+      const pending = localDbCache.get(name);
+      pending.catch(() => {
+        if (localDbCache.get(name) === pending) localDbCache.delete(name);
+      });
+      return pending;
+    }
+
+    function requestResult(request) {
+      return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    // The owner is captured before the first await. Only await IndexedDB
+    // requests inside work. In particular, encode files before opening a tx.
+    async function transaction(stores, mode, work) {
+      const session = getSession?.();
+      const db = await localDb();
+      const checkOwner = () => {
+        if (session !== getSession?.() || db.name !== localDbName()) {
+          throw new ApiError(t('api.sessionExpired'), 0, 'session_changed');
+        }
+      };
+      checkOwner();
+      const tx = db.transaction(stores, mode);
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error || new Error(t('api.localWriteFailed')));
+      });
+      let result;
+      try {
+        result = await work(tx);
+      } catch (error) {
+        try { tx.abort(); } catch { /* The failed request already aborted it. */ }
+        await done.catch(() => {});
+        throw error;
+      }
+      await done;
+      checkOwner();
+      return result;
+    }
+
+    // A path segment loses its key type. Preserve "007" and reject ambiguous
+    // imports instead of choosing arbitrarily between the keys 7 and "7".
+    async function findRecord(store, id) {
+      const key = String(id);
+      const number = Number(key);
+      const queries = [requestResult(store.get(key))];
+      if (Number.isSafeInteger(number) && number >= 0 && String(number) === key) {
+        queries.push(requestResult(store.get(number)));
+      }
+      const [textRecord, numberRecord] = await Promise.all(queries);
+      if (textRecord && numberRecord) throw new ApiError(t('api.idConflict'), 409, 'id_conflict');
+      return textRecord || numberRecord;
+    }
+
+    async function activeJourney(tx, id) {
+      const journey = await findRecord(tx.objectStore('journeys'), id);
+      if (!journey || journey.deleted_at) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+      return journey;
     }
 
     async function storeAll(name) {
-      const db = await localDb();
-      return readDbStore(db, name);
+      return transaction(name, 'readonly', (tx) => requestResult(tx.objectStore(name).getAll()));
     }
 
     async function storePut(name, value) {
-      const db = await localDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(name, 'readwrite');
+      return transaction(name, 'readwrite', (tx) => {
         tx.objectStore(name).put(value);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
       });
     }
 
     async function storeDelete(name, id) {
-      const db = await localDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(name, 'readwrite');
+      return transaction(name, 'readwrite', (tx) => {
         tx.objectStore(name).delete(id);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
       });
     }
 
-    /** Keep one object URL per stored media item instead of leaking a new one per render. */
-    function mediaObjectUrl(item) {
-      if (!item?.blob) return item?.url || '';
-      if (!mediaObjectUrls.has(item.id)) mediaObjectUrls.set(item.id, URL.createObjectURL(item.blob));
-      return mediaObjectUrls.get(item.id);
+    // Imported attachments may share an ID, even within a single memory.
+    // Their array positions are stable because attachments are append-only.
+    function mediaSlot(memoryId, index) {
+      return JSON.stringify([localDbName(), memoryId, index]);
     }
 
-    function revokeMediaObjectUrl(id) {
-      const url = mediaObjectUrls.get(id);
-      if (!url) return;
-      URL.revokeObjectURL(url);
-      mediaObjectUrls.delete(id);
+    function mediaObjectUrl(item, memoryId, index) {
+      if (!item?.blob) return item?.url || '';
+      if (!mediaObjectUrls.has(item.id)) mediaObjectUrls.set(item.id, new Map());
+      const urls = mediaObjectUrls.get(item.id);
+      const slot = mediaSlot(memoryId, index);
+      if (!urls.has(slot)) urls.set(slot, URL.createObjectURL(item.blob));
+      return urls.get(slot);
+    }
+
+    function revokeMediaObjectUrl(id, memoryId, index) {
+      const urls = mediaObjectUrls.get(id);
+      if (!urls) return;
+      if (memoryId === undefined) {
+        for (const url of urls.values()) URL.revokeObjectURL(url);
+        mediaObjectUrls.delete(id);
+        return;
+      }
+      const slot = mediaSlot(memoryId, index);
+      if (urls.has(slot)) URL.revokeObjectURL(urls.get(slot));
+      urls.delete(slot);
+      if (!urls.size) mediaObjectUrls.delete(id);
+    }
+
+    function clearMediaObjectUrls() {
+      for (const id of mediaObjectUrls.keys()) revokeMediaObjectUrl(id);
     }
 
     async function hydrateClientProfile(user) {
       if (!user) return user;
-      const saved = (await storeAll('settings')).find((item) => item.id === 'profile') || { id: 'profile' };
-      const name = resolveDisplayName(saved, user, t('nav.me'));
-      const profile = {
-        ...saved,
-        id: 'profile',
-        displayName: name.displayName,
-        displayNameCustom: name.custom,
-        locale: saved.locale || '',
-        usualOrigin: saved.usualOrigin || [],
-      };
-      for (const field of REGION_FIELDS) profile[field] = saved[field] || '';
-      await storePut('settings', profile);
+      const profile = await transaction('settings', 'readwrite', async (tx) => {
+        const store = tx.objectStore('settings');
+        const saved = await requestResult(store.get('profile')) || { id: 'profile' };
+        const name = resolveDisplayName(saved, user, t('nav.me'));
+        const record = {
+          ...saved,
+          id: 'profile',
+          displayName: name.displayName,
+          displayNameCustom: name.custom,
+          locale: saved.locale || '',
+          usualOrigin: saved.usualOrigin || [],
+        };
+        for (const field of REGION_FIELDS) record[field] = saved[field] || '';
+        store.put(record);
+        return record;
+      });
       if (profile.locale && applySavedLocale) {
         applySavedLocale(profile.locale);
       }
@@ -276,204 +385,250 @@
       };
     }
 
-    /**
-     * Journeys, memories, profile and media are read/written locally. The
-     * server only keeps account authentication.
-     */
+    // Drafts belong to the account database. Update the list inside one
+    // transaction so a slow autosave cannot undo a later edit or removal.
+    function readDrafts() {
+      return transaction('settings', 'readonly', async (tx) => {
+        const record = await requestResult(tx.objectStore('settings').get('drafts'));
+        return Array.isArray(record?.items) ? record.items : [];
+      });
+    }
+
+    function updateDraft(id, draft) {
+      return transaction('settings', 'readwrite', async (tx) => {
+        const store = tx.objectStore('settings');
+        const record = await requestResult(store.get('drafts'));
+        const items = (record?.items || []).filter((entry) => entry.id !== id);
+        if (draft) items.unshift(draft);
+        const next = items.slice(0, 20);
+        store.put({ id: 'drafts', items: next });
+        return next;
+      });
+    }
+
+    function seedJourneys(store) {
+      const now = new Date();
+      const day = (offset) => {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 9, 0, 0);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+      const seeds = [
+        { name: '北京秋日行', description: '故宫、胡同和烤鸭。', destination: '北京', departOffset: -88, returnOffset: -84 },
+        { name: '上海周末', description: '外滩散步，看看展览。', destination: '上海', departOffset: -48, returnOffset: -43 },
+        { name: '深圳两周旅居', description: '一边工作一边看海。', destination: '深圳', departOffset: -6, returnOffset: 8 },
+        { name: '成都新年小旅行', description: '火锅、熊猫和慢生活。', destination: '成都', departOffset: 23, returnOffset: 28 },
+        { name: '杭州春天', description: '西湖边走走。', destination: '杭州', departOffset: 67, returnOffset: 72 },
+      ];
+      const firstId = makeId();
+      return seeds.map((seed, index) => {
+        const journey = buildLocalJourney({
+          name: seed.name,
+          description: seed.description,
+          plan: {
+            items: [{ destination: seed.destination, departTime: day(seed.departOffset), returnTime: day(seed.returnOffset) }],
+          },
+        }, {}, { id: firstId + index });
+        store.add(journey);
+        return journey;
+      });
+    }
+
+    async function deleteJourney(id, force) {
+      const release = [];
+      const result = await transaction(force ? ['journeys', 'memories'] : 'journeys', 'readwrite', async (tx) => {
+        const store = tx.objectStore('journeys');
+        const journey = await findRecord(store, id);
+        if (!journey || (force && !journey.deleted_at)) {
+          throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+        }
+        if (!force) {
+          if (!journey.deleted_at) {
+            journey.updated_at = journey.deleted_at = new Date().toISOString();
+            store.put(journey);
+          }
+          return { journey, deleted: true };
+        }
+
+        const memories = tx.objectStore('memories');
+        for (const memory of await requestResult(memories.getAll())) {
+          if (memory.journeyId == null || String(memory.journeyId) !== id) continue;
+          (memory.media || []).forEach((item, index) => release.push([item.id, memory.id, index]));
+          memories.delete(memory.id);
+        }
+        store.delete(journey.id);
+        return {};
+      });
+      for (const slot of release) revokeMediaObjectUrl(...slot);
+      return result;
+    }
+
+    function mediaRecord(blob) {
+      if (!(blob instanceof Blob) || !blob.size) {
+        throw new ApiError(t('api.memoryEmpty'), 400, 'validation_error');
+      }
+      return {
+        id: makeId(),
+        kind: blob.type.startsWith('video/') ? 'video' : 'image',
+        mime: blob.type,
+        size: blob.size,
+        createdAt: new Date().toISOString(),
+        blob,
+      };
+    }
+
+    /** Local paths never fall through to the remote API. */
     async function localDataApi(apiPath, options = {}) {
       const method = options.method || 'GET';
-      const url = new URL(apiPath, location.origin);
+      const url = new URL(apiPath, 'http://local.invalid');
       const p = url.pathname;
       const body = options.body || {};
-
-      async function seedJourneysIfEmpty() {
-        const existing = await storeAll('journeys');
-        if (existing.length > 0) return;
-        const now = new Date();
-        const day = (offset) => {
-          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 9, 0, 0);
-          const pad = (n) => String(n).padStart(2, '0');
-          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-        };
-        const seeds = [
-          { name: '北京秋日行', description: '故宫、胡同和烤鸭。', destination: '北京', departOffset: -88, returnOffset: -84 },
-          { name: '上海周末', description: '外滩散步，看看展览。', destination: '上海', departOffset: -48, returnOffset: -43 },
-          { name: '深圳两周旅居', description: '一边工作一边看海。', destination: '深圳', departOffset: -6, returnOffset: 8 },
-          { name: '成都新年小旅行', description: '火锅、熊猫和慢生活。', destination: '成都', departOffset: 23, returnOffset: 28 },
-          { name: '杭州春天', description: '西湖边走走。', destination: '杭州', departOffset: 67, returnOffset: 72 },
-        ];
-        for (const seed of seeds) {
-          const journey = buildLocalJourney({
-            name: seed.name,
-            description: seed.description,
-            plan: {
-              items: [{ destination: seed.destination, departTime: day(seed.departOffset), returnTime: day(seed.returnOffset) }],
-            },
-          });
-          await storePut('journeys', journey);
-        }
-      }
 
       if (p === '/api/journeys' && method === 'GET') {
         const includeDeleted = url.searchParams.get('deleted') === '1';
         const onlyDeleted = url.searchParams.get('deletedOnly') === '1';
-        if (!includeDeleted && !onlyDeleted) await seedJourneysIfEmpty();
-        let journeys = await storeAll('journeys');
-        journeys = journeys.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted ? true : !j.deleted_at));
+        const seed = !includeDeleted && !onlyDeleted;
+        let journeys = await transaction('journeys', seed ? 'readwrite' : 'readonly', async (tx) => {
+          const store = tx.objectStore('journeys');
+          const existing = await requestResult(store.getAll());
+          return seed && !existing.length ? seedJourneys(store) : existing;
+        });
+        journeys = journeys.filter((j) => onlyDeleted ? Boolean(j.deleted_at) : (includeDeleted || !j.deleted_at));
         journeys.sort((a, b) => String(a.depart_time || a.created_at || '').localeCompare(String(b.depart_time || b.created_at || '')));
         return { journeys };
       }
       if (p === '/api/journeys' && method === 'POST') {
         const journey = buildLocalJourney(body);
-        await storePut('journeys', journey);
+        await transaction('journeys', 'readwrite', (tx) => tx.objectStore('journeys').add(journey));
         return { journey };
       }
 
       let match = /^\/api\/journeys\/([^/]+)$/.exec(p);
       if (match) {
         const id = match[1];
-        const journeys = await storeAll('journeys');
-        const journey = journeys.find((item) => String(item.id) === id);
         if (method === 'GET') {
-          if (!journey) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
+          const journey = await transaction('journeys', 'readonly', (tx) => activeJourney(tx, id));
           return { journey };
         }
         if (method === 'PUT') {
-          if (!journey) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
-          if (body && body.__restore && !body.name) {
-            const restored = { ...journey };
-            delete restored.deleted_at;
-            restored.updated_at = new Date().toISOString();
-            await storePut('journeys', restored);
-            return { journey: restored };
-          }
-          const updated = buildLocalJourney(body, journey);
-          if (body && body.__restore) delete updated.deleted_at;
-          if (body && body.deleted_at === null) delete updated.deleted_at;
-          await storePut('journeys', updated);
-          return { journey: updated };
-        }
-        if (method === 'DELETE') {
-          const force = url.searchParams.get('force') === '1';
-          if (force || journey?.deleted_at) {
-            for (const memory of await storeAll('memories')) {
-              if (String(memory.journeyId) !== id) continue;
-              for (const item of memory.media || []) revokeMediaObjectUrl(item.id);
-              await storeDelete('memories', memory.id);
+          return transaction('journeys', 'readwrite', async (tx) => {
+            const store = tx.objectStore('journeys');
+            const journey = await findRecord(store, id);
+            if (!journey || (journey.deleted_at && !body.__restore)) {
+              throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
             }
-            await storeDelete('journeys', journey?.id ?? id);
-            return {};
-          }
-          if (!journey) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
-          const updated = { ...journey, deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() };
-          await storePut('journeys', updated);
-          return { journey: updated, deleted: true };
+            const updated = buildLocalJourney(body, journey);
+            if (body.__restore) delete updated.deleted_at;
+            store.put(updated);
+            return { journey: updated };
+          });
         }
+        if (method === 'DELETE') return deleteJourney(id, url.searchParams.get('force') === '1');
       }
 
       if (p === '/api/memories' && method === 'GET') {
-        const journeys = await storeAll('journeys');
-        const deletedJourneyIds = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
-        const all = (await storeAll('memories')).map((memory) => ({
-          ...memory,
-          media: (memory.media || []).map((item) => ({ ...item, url: mediaObjectUrl(item) })),
-        }));
         const journeyId = url.searchParams.get('journeyId');
-        const memories = journeyId ? all.filter((item) => String(item.journeyId) === journeyId) : all.filter((item) => !deletedJourneyIds.has(String(item.journeyId)));
-        const counts = {};
+        const { journeys, all } = await transaction(['journeys', 'memories'], 'readonly', async (tx) => {
+          if (journeyId !== null) await activeJourney(tx, journeyId);
+          const journeys = await requestResult(tx.objectStore('journeys').getAll());
+          const all = await requestResult(tx.objectStore('memories').getAll());
+          return { journeys, all };
+        });
+        const deleted = new Set(journeys.filter((j) => j.deleted_at).map((j) => String(j.id)));
+        const counts = Object.create(null);
+        const memories = [];
         for (const memory of all) {
-          if (deletedJourneyIds.has(String(memory.journeyId))) continue;
-          const key = String(memory.journeyId);
-          counts[key] = (counts[key] || 0) + 1;
+          const key = memory.journeyId == null ? null : String(memory.journeyId);
+          if (deleted.has(key)) continue;
+          if (key !== null) counts[key] = (counts[key] || 0) + 1;
+          if (journeyId !== null && key !== journeyId) continue;
+          memories.push({
+            ...memory,
+            media: (memory.media || []).map((item, index) => ({ ...item, url: mediaObjectUrl(item, memory.id, index) })),
+          });
         }
         return { memories, counts };
       }
       if (p === '/api/memories' && method === 'POST') {
-        const journeyId = body.journeyId ?? null;
         const note = String(body.note ?? '').trim();
-        if (journeyId !== null) {
-          const j = (await storeAll('journeys')).find((item) => String(item.id) === String(journeyId));
-          if (!j || j.deleted_at) throw new ApiError(t('api.journeyNotFound'), 404, 'not_found');
-        }
-        if (!note && journeyId === null) {
-          throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
-        }
-        const memory = { id: makeId(), journeyId, note, createdAt: new Date().toISOString(), media: [] };
-        await storePut('memories', memory);
-        return { memory };
+        const media = body.blob === undefined ? [] : [mediaRecord(body.blob)];
+        if (!note && !media.length) throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
+        return transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
+          const journey = body.journeyId == null ? null : await activeJourney(tx, body.journeyId);
+          const memory = { id: makeId(), journeyId: journey?.id ?? null, note, createdAt: new Date().toISOString(), media };
+          tx.objectStore('memories').add(memory);
+          return { memory };
+        });
       }
 
       match = /^\/api\/memories\/([^/]+)(\/media)?$/.exec(p);
-      if (match) {
-        const id = match[1];
-        const all = await storeAll('memories');
-        const memory = all.find((item) => String(item.id) === id);
-        if (p.endsWith('/media') && method === 'POST') {
-          if (!memory) throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
-          const blob = options.body;
-          if (!(blob instanceof Blob) || !blob.size) {
-            throw new ApiError(t('api.memoryEmpty'), 400, 'validation_error');
+      if (match && (match[2] ? method === 'POST' : method === 'DELETE' || method === 'PUT')) {
+        const memory = await transaction(['journeys', 'memories'], 'readwrite', async (tx) => {
+          const store = tx.objectStore('memories');
+          const record = await findRecord(store, match[1]);
+          if (!record) throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
+          if (record.journeyId != null) await activeJourney(tx, record.journeyId);
+          if (method === 'DELETE') {
+            store.delete(record.id);
+            return record;
           }
-          const media = {
-            id: makeId(),
-            kind: blob.type.startsWith('video/') ? 'video' : 'image',
-            mime: blob.type,
-            size: blob.size,
-            createdAt: new Date().toISOString(),
-            blob,
-          };
-          memory.media.push(media);
-          await storePut('memories', memory);
-          return { media: { ...media, url: mediaObjectUrl(media) } };
+          if (method === 'PUT') {
+            const note = typeof body.note === 'string' ? body.note.trim() : null;
+            if (note === null || (!note && !record.media?.length)) {
+              throw new ApiError(t('api.validationEmpty'), 400, 'validation_error');
+            }
+            record.note = note;
+          } else {
+            record.media.push(mediaRecord(body));
+          }
+          store.put(record);
+          return record;
+        });
+        if (method === 'PUT') return { memory };
+        if (method === 'POST') {
+          const index = memory.media.length - 1;
+          const media = memory.media[index];
+          return { media: { ...media, url: mediaObjectUrl(media, memory.id, index) } };
         }
-        if (method === 'DELETE') {
-          if (!memory) throw new ApiError(t('api.memoryNotFound'), 404, 'not_found');
-          for (const item of memory.media || []) revokeMediaObjectUrl(item.id);
-          await storeDelete('memories', memory.id);
-          return {};
-        }
+        (memory.media || []).forEach((item, index) => revokeMediaObjectUrl(item.id, memory.id, index));
+        return {};
       }
 
-      if (p === '/api/me/profile' && method === 'PUT') {
-        const existing = (await storeAll('settings')).find((item) => item.id === 'profile') || { id: 'profile' };
-        const displayName = String(body.displayName || '').trim();
-        if (!displayName || displayName.length > 40) {
-          throw new ApiError(t('api.nicknameLength'), 400, 'validation_error');
-        }
-        existing.displayName = displayName;
-        existing.displayNameCustom = true;
-        await storePut('settings', existing);
-        return { displayName };
-      }
-      if (p === '/api/me/locale' && method === 'PUT') {
-        const existing = (await storeAll('settings')).find((item) => item.id === 'profile') || { id: 'profile' };
-        existing.locale = body.locale;
-        await storePut('settings', existing);
-        return {};
-      }
       if (p === '/api/me/documents' && method === 'GET') {
-        const saved = (await storeAll('settings')).find((item) => item.id === 'documents');
+        const saved = await transaction('settings', 'readonly', (tx) => requestResult(tx.objectStore('settings').get('documents')));
         return { documents: saved?.documents || null };
       }
-      if (p === '/api/me/documents' && method === 'PUT') {
-        const existing = (await storeAll('settings')).find((item) => item.id === 'documents') || { id: 'documents' };
-        existing.documents = body.documents ?? null;
-        await storePut('settings', existing);
-        return { documents: existing.documents };
+      if (method === 'PUT' && p === '/api/me/documents') {
+        const documents = body.documents ?? null;
+        await transaction('settings', 'readwrite', (tx) => tx.objectStore('settings').put({ id: 'documents', documents }));
+        return { documents };
       }
-      if (p === '/api/me/usual-origin' && method === 'PUT') {
-        const existing = (await storeAll('settings')).find((item) => item.id === 'profile') || { id: 'profile' };
-        existing.usualOrigin = body.origins;
-        await storePut('settings', existing);
-        return { usualOrigin: body.origins };
-      }
-      if (p === '/api/me/region' && method === 'PUT') {
-        const existing = (await storeAll('settings')).find((item) => item.id === 'profile') || { id: 'profile' };
-        for (const field of REGION_FIELDS) {
-          if (body[field] !== undefined) existing[field] = body[field];
-        }
-        await storePut('settings', existing);
-        return {};
+      if (method === 'PUT' && ['/api/me/profile', '/api/me/locale', '/api/me/usual-origin', '/api/me/region'].includes(p)) {
+        return transaction('settings', 'readwrite', async (tx) => {
+          const store = tx.objectStore('settings');
+          const existing = await requestResult(store.get('profile')) || { id: 'profile' };
+          const result = {};
+          if (p === '/api/me/profile') {
+            const displayName = String(body.displayName || '').trim();
+            if (!displayName || displayName.length > 40) {
+              throw new ApiError(t('api.nicknameLength'), 400, 'validation_error');
+            }
+            existing.displayName = displayName;
+            existing.displayNameCustom = true;
+            result.displayName = displayName;
+          } else if (p === '/api/me/locale') {
+            existing.locale = body.locale;
+          } else if (p === '/api/me/usual-origin') {
+            existing.usualOrigin = body.origins;
+            result.usualOrigin = body.origins;
+          } else {
+            for (const field of REGION_FIELDS) {
+              if (body[field] !== undefined) existing[field] = body[field];
+            }
+          }
+          store.put(existing);
+          return result;
+        });
       }
       return null;
     }
@@ -484,6 +639,10 @@
       storeAll,
       storePut,
       storeDelete,
+      transaction,
+      readDrafts,
+      updateDraft,
+      clearMediaObjectUrls,
       mediaObjectUrl,
       revokeMediaObjectUrl,
       hydrateClientProfile,

@@ -166,6 +166,77 @@ test('前端本地存储模块按账号隔离数据库名并归一化行程计�
   assert.equal(storage.normalizeLocalPlan({ items: [] }), null);
 });
 
+test('时间选择保留四个原始区间，优先于 AI，往返与编辑不改变边界', async () => {
+  const ranges = {
+    departDateRange: { start: '2026-12-12', end: '2026-12-13' },
+    departTimeRange: { start: '22:00', end: '02:00' },
+    returnDateRange: { start: '2026-12-15', end: '2026-12-15' },
+    returnTimeRange: { allDay: true },
+  };
+  for (const items of [[], [{ destination: '杭州', departTime: '2026-11-10T08:00', returnTime: '2026-11-12T18:00' }]]) {
+    const journey = storage.buildLocalJourney({ name: '周末', plan: { ...ranges, items } });
+    assert.equal(journey.depart_time, '2026-12-12T22:00');
+    assert.equal(journey.return_time, '2026-12-15T23:59');
+    const parsed = await backup.parseBackupEnvelope(JSON.parse(JSON.stringify({
+      format: 'red-panda-backup', version: 1, journeys: [journey], memories: [],
+    })));
+    const edited = storage.buildLocalJourney({ description: '笔记' }, parsed.data.journeys[0]);
+    for (const [field, range] of Object.entries(ranges)) assert.deepEqual(edited.plan[field], range);
+    assert.equal(edited.depart_time, journey.depart_time);
+    assert.equal(edited.return_time, journey.return_time);
+    assert.deepEqual(storage.normalizeLocalPlan(edited.plan), edited.plan);
+  }
+});
+
+test('明确未定的日期不能被 AI 覆盖，缺失的选择仍兼容旧条目', () => {
+  const items = [{ destination: '北京', departTime: '2026-12-02T10:00', returnTime: '2026-12-03T16:00' }];
+  const plan = storage.normalizeLocalPlan({ items, departDateRange: { uncertain: true } });
+  assert.equal(plan.departTime, '');
+  assert.deepEqual(plan.departDateRange, { uncertain: true });
+  assert.equal(plan.returnTime, items[0].returnTime);
+  assert.equal(storage.normalizeLocalPlan({ departDateRange: { start: '2026-02-30' } }), null);
+  assert.equal(storage.normalizeLocalPlan({ returnDateRange: { start: '2026-02-21', end: '2026-02-20' } }), null);
+  assert.equal(storage.normalizeLocalPlan({ returnTimeRange: { start: '24:30', end: '99:70' } }), null);
+});
+
+test('编辑或恢复旧行程不拿空值或过期的计划时间覆盖原始时间', () => {
+  const original = {
+    id: 0,
+    name: '旧行程',
+    depart_time: '2026-10-01T18:55',
+    return_time: '2026-10-04T20:05',
+    plan: { items: [], departTime: '', returnTime: '2026-10-02T14:05', extra: '旧版字段' },
+  };
+  for (const change of [{ description: '笔记' }, { __restore: true }]) {
+    const updated = storage.buildLocalJourney(change, original);
+    assert.equal(updated.id, 0);
+    assert.equal(updated.depart_time, original.depart_time);
+    assert.equal(updated.return_time, original.return_time);
+    assert.deepEqual(updated.plan, original.plan);
+  }
+  const replaced = storage.buildLocalJourney({ plan: { departDateRange: { uncertain: true } } }, original);
+  assert.equal(replaced.depart_time, '');
+  assert.equal(replaced.return_time, '');
+});
+
+test('单日倒序时段无效，跨日时段及已知日期上的未定时间仍保留', () => {
+  const overnight = { start: '21:00', end: '07:00' };
+  for (const kind of ['depart', 'return']) {
+    const dates = kind + 'DateRange';
+    const times = kind + 'TimeRange';
+    const singleDay = { start: '2026-12-15' };
+    const plan = storage.normalizeLocalPlan({ [dates]: singleDay, [times]: overnight });
+    assert.equal(plan[times], null);
+    assert.equal(plan[kind + 'Time'], singleDay.start);
+    const multipleDays = { start: '2026-12-15', end: '2026-12-16' };
+    const next = storage.normalizeLocalPlan({ [dates]: multipleDays, [times]: overnight });
+    assert.deepEqual(next[times], overnight);
+    const unknown = storage.normalizeLocalPlan({ [dates]: singleDay, [times]: { uncertain: true } });
+    assert.equal(unknown[kind + 'Time'], singleDay.start);
+    assert.deepEqual(unknown[times], { uncertain: true });
+  }
+});
+
 test('旧资料中的昵称不会覆盖当前账号的邮箱前缀', () => {
   // Legacy device-wide storage used to leave a previous account's display name
   // in the profile. Only an explicitly saved nickname is authoritative.
@@ -386,7 +457,15 @@ test('应用内流程不使用阻断对话框，系统权限走标准授权页',
   assert.match(webSource, /id="delete-confirm" class="inline-confirm-host"/g);
   assert.match(webSource, /data-action="inline-confirm-yes"/);
   assert.match(webSource, /data-action="inline-confirm-no"/);
-  assert.equal((webSource.match(/id="delete-confirm" class="inline-confirm-host"/g) || []).length, 2);
+  // Check each owner even on hosts without a browser. web-flows.test.js
+  // additionally clicks the mounted controls and verifies their effects.
+  for (const name of ['renderJourneyView', 'renderMemoryDetail', 'renderRecycleBin']) {
+    const start = webSource.indexOf(`function ${name}(`);
+    assert.notEqual(start, -1, name);
+    const view = webSource.slice(start, webSource.indexOf('\n  }', start));
+    assert.equal((view.match(/id="delete-confirm" class="inline-confirm-host"/g) || []).length, 1, name);
+    assert.match(view, /renderInlineConfirm\(\)/, name);
+  }
   assert.equal(typeof i18n.resolveKey(i18n.I18N.zh, 'common.confirm'), 'string');
   assert.equal(typeof i18n.resolveKey(i18n.I18N.de, 'common.cancel'), 'string');
 

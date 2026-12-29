@@ -15,6 +15,23 @@
   // 免得服务器中途挂掉时在线功能干等几十秒。
   const STALE_MS = 8000;
 
+  // Older Android WebViews implement AbortController but not AbortSignal.timeout.
+  async function fetchWithTimeout(fetchImpl, url, options, timeout) {
+    if (typeof global.AbortSignal?.timeout === 'function') {
+      return fetchImpl(url, { ...options, signal: global.AbortSignal.timeout(timeout) });
+    }
+    const controller = new AbortController();
+    const timer = global.setTimeout(() => controller.abort(), timeout);
+    try {
+      return await fetchImpl(url, { ...options, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw new DOMException('Request timed out', 'TimeoutError');
+      throw error;
+    } finally {
+      global.clearTimeout(timer);
+    }
+  }
+
   /**
    * @param {object} options
    * @param {() => string} options.getServer      当前服务器地址
@@ -44,10 +61,9 @@
       if (!server || !fetchImpl) return false;
       lastCheck = now();
       try {
-        const response = await fetchImpl(`${server}/api/health`, {
+        const response = await fetchWithTimeout(fetchImpl, `${server}/api/health`, {
           headers: { Accept: 'application/json' },
-          signal: AbortSignal.timeout(timeout),
-        });
+        }, timeout);
         if (!response.ok) return false;
         const data = await response.json().catch(() => null);
         return Boolean(data && data.ok === true);
@@ -148,7 +164,7 @@
     };
   }
 
-  const api = { createConnectionManager, MIN_DELAY_MS, MAX_DELAY_MS, STALE_MS };
+  const api = { createConnectionManager, fetchWithTimeout, MIN_DELAY_MS, MAX_DELAY_MS, STALE_MS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.RedPandaConnection = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
