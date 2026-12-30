@@ -12,6 +12,7 @@ test('离线导入账号资料与常用地址（真实 IndexedDB）', {
   await t.test('只在提交后同步昵称与地址，保留本人身份和地区偏好，继续编辑基于新列表', async () => {
     const actual = await run(async () => {
       state.online = false;
+      currentLocale = 'zh';
       localStorage.setItem(STORAGE.token, state.token);
       localStorage.setItem(STORAGE.lang, 'zh');
       localStorage.setItem(STORAGE.currency, 'CNY');

@@ -334,6 +334,7 @@ test('浏览器行为回归（独立配置和真实 IndexedDB）', {
   await t.test('地址确认、四步选时、AI 超时、正式保存及重新打开行程', async () => {
     const actual = await run(async () => {
       currentLocale = 'zh';
+      localStorage.setItem(STORAGE.timeFormat, '24');
       history.replaceState(null, '', '#/new');
       render();
       planState.text = '周末去杭州';
